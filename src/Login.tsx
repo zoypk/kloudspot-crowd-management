@@ -7,6 +7,7 @@ import { TextInput } from '@astryxdesign/core/TextInput';
 import { VStack } from '@astryxdesign/core/VStack';
 import { Activity, ArrowRight, Eye, EyeOff } from 'lucide-react';
 import { api, ApiError, demoSession, type Session } from './api';
+import { ThemeSelector } from './theme';
 
 export function Brand() {
   return <div className="brand">
@@ -47,7 +48,10 @@ export function Login({ onLogin, notice }: { onLogin: (session: Session) => void
     <Card className="login-card" padding={0} width="100%">
       <Grid columns={{ minWidth: 290, repeat: 'fit' }} gap={0} className="login-grid">
         <div className="login-form">
-          <Brand />
+          <div className="login-brand">
+            <Brand />
+            <ThemeSelector />
+          </div>
           <form onSubmit={submit}>
             <VStack gap={5}>
               <div>

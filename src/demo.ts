@@ -1,6 +1,6 @@
 import { DateTime } from 'luxon'
-import type { DashboardData, EntriesData, LiveStatus, LiveUpdate, Site, VisitorRecord } from './api'
-import { getPreviousRange, getTimeRange, type TimeRange } from './time'
+import type { DashboardPanel, DashboardPanelData, DashboardQuery, EntriesData, LiveStatus, LiveUpdate, Site, VisitorRecord } from './api'
+import type { TimeRange } from './time'
 
 export const demoSites: Site[] = [
   {
@@ -90,43 +90,33 @@ function summary(site: Site, range: TimeRange) {
   return { footfall, averageDwellMinutes: completed > 0 ? totalDwell / completed : null }
 }
 
-function change(current: number | null, previous: number | null) {
-  return current === null || !previous ? null : (current - previous) / previous * 100
+function hourlyPoints<Point>(range: TimeRange, pointAt: (timestamp: number) => Point): Point[] {
+  const points: Point[] = []
+  for (let timestamp = range.fromUtc; timestamp <= range.toUtc; timestamp += hour) {
+    points.push(pointAt(timestamp))
+  }
+  return points
 }
 
-export function demoDashboard(site: Site, range: TimeRange): DashboardData {
-  const now = Date.now()
-  const today = getTimeRange('today', site.timezone, now)
-  const yesterday = getPreviousRange(today, site.timezone)
-  const current = summary(site, today)
-  const previous = summary(site, yesterday)
-  const occupancy: DashboardData['occupancy'] = []
-  const demographics: DashboardData['demographics'] = []
-  const previousOccupancy: DashboardData['previousOccupancy'] = []
-  for (let timestamp = range.fromUtc; timestamp <= range.toUtc; timestamp += hour) {
-    const occupants = Math.round(activity(timestamp, site) * 1.35)
-    occupancy.push({ timestamp, occupancy: occupants })
-    const male = Math.round(occupants * (0.4 + sample(timestamp / hour) * 0.14))
-    demographics.push({ timestamp, male, female: occupants - male, unknown: 0 })
+export function demoDashboardPanel<Panel extends DashboardPanel>(
+  site: Site, { range, today, yesterday }: DashboardQuery, panel: Panel,
+): DashboardPanelData[Panel] {
+  const occupancyAt = (timestamp: number) => Math.round(activity(timestamp, site) * 1.35)
+  const occupancyPoint = (timestamp: number) => ({ timestamp, occupancy: occupancyAt(timestamp) })
+  const panels: { [Key in DashboardPanel]: () => DashboardPanelData[Key] } = {
+    occupancy: () => ({ points: hourlyPoints(range, occupancyPoint), liveOccupancy: occupancyAt(today.toUtc) }),
+    demographics: () => hourlyPoints(range, (timestamp) => {
+      const occupants = occupancyAt(timestamp)
+      const male = Math.round(occupants * (0.4 + sample(timestamp / hour) * 0.14))
+      return { timestamp, male, female: occupants - male, unknown: 0 }
+    }),
+    footfall: () => summary(site, today).footfall,
+    dwell: () => summary(site, today).averageDwellMinutes,
+    priorOccupancy: () => ({ points: hourlyPoints(yesterday, occupancyPoint), baseline: occupancyAt(yesterday.toUtc) }),
+    priorFootfall: () => summary(site, yesterday).footfall,
+    priorDwell: () => summary(site, yesterday).averageDwellMinutes,
   }
-  for (let timestamp = yesterday.fromUtc; timestamp <= yesterday.toUtc; timestamp += hour) {
-    previousOccupancy.push({ timestamp, occupancy: Math.round(activity(timestamp, site) * 1.35) })
-  }
-  const liveOccupancy = Math.round(activity(now, site) * 1.35)
-  const occupancyBaseline = Math.round(activity(yesterday.toUtc, site) * 1.35)
-  return {
-    liveOccupancy,
-    ...current,
-    occupancy,
-    previousOccupancy,
-    demographics,
-    comparison: {
-      occupancy: change(liveOccupancy, occupancyBaseline),
-      occupancyBaseline,
-      footfall: change(current.footfall, previous.footfall),
-      dwell: change(current.averageDwellMinutes, previous.averageDwellMinutes),
-    },
-  }
+  return panels[panel]()
 }
 
 export function demoEntries(site: Site, range: TimeRange, page: number, pageSize: number): EntriesData {

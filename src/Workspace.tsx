@@ -9,10 +9,12 @@ import { Spinner } from '@astryxdesign/core/Spinner';
 import { EmptyState } from '@astryxdesign/core/EmptyState';
 import { Avatar } from '@astryxdesign/core/Avatar';
 import { Building2, LayoutDashboard, ListOrdered, LogOut, RefreshCw } from 'lucide-react';
-import { api, ApiError, type DashboardData, type EntriesData, type LiveStatus, type LiveUpdate, type Session, type Site } from './api';
+import { api, ApiError, type EntriesData, type LiveStatus, type LiveUpdate, type Session, type Site } from './api';
 import { getTimeRange } from './time';
 import { defaultWorkspaceRoute, parseWorkspaceHash, rangeOptions, workspaceHash, type WorkspaceRoute } from './workspaceRoute';
 import { Brand } from './Login';
+import { ThemeSelector } from './theme';
+import { useDashboardPanels } from './useDashboardPanels';
 import type { OccupancyReading } from './Dashboard';
 
 const Dashboard = lazy(() => import('./Dashboard').then(module => ({ default: module.Dashboard })));
@@ -95,13 +97,13 @@ export default function Workspace({ session, onSignOut }: { session: Session; on
   return <AppShell sideNav={sideNav} className="workspace" variant="section" contentPadding={0}>
     <div className="workspace-bar">
       <span className="workspace-label">{session.mode === 'demo' ? 'Demo workspace' : 'Venue workspace'}</span>
-      <div className="venue-switch">
+      <div className="workspace-controls"><div className="venue-switch">
         <Building2 size={17} aria-hidden="true" />
         {sites && site ? <Selector label="Venue" isLabelHidden variant="ghost" value={site.siteId}
           options={sites.map(item => ({ value: item.siteId, label: item.name }))}
           onChange={siteId => navigate({ ...route, siteId, page: 1 })} />
           : <span>Venue</span>}
-      </div>
+      </div><ThemeSelector /></div>
     </div>
     <div className="workspace-content">
       {error ? <ErrorPanel message={error} onRetry={() => { setError(''); setAttempt(value => value + 1); }} /> :
@@ -126,21 +128,27 @@ function SiteView({ session, site, route, navigate, onSignOut }: {
   const [attempt, setAttempt] = useState(0);
   const [alertReceipt, setAlertReceipt] = useState(0);
   const dashboardSnapshot = useRef({ latestAlert: 0, coveredAlert: 0, startedAt: 0 });
-  type Result = { key: string; attempt: number; dashboard?: DashboardData; entries?: EntriesData; error?: string };
+  type Result = { key: string; attempt: number; entries?: EntriesData; error?: string };
   const [result, setResult] = useState<Result | null>(null);
   const { range, page, pageSize } = route;
   const overview = route.view === 'overview';
-  const key = JSON.stringify([overview, range, overview ? 0 : page, overview ? 0 : pageSize]);
+  const key = JSON.stringify([range, page, pageSize]);
   const loaded = result?.key === key ? result : null;
-  const pending = loaded?.attempt !== attempt;
   const { timezone } = site;
+  const onDashboardRefresh = useCallback(() => {
+    const snapshot = dashboardSnapshot.current;
+    snapshot.coveredAlert = snapshot.latestAlert;
+    snapshot.startedAt = performance.now();
+  }, []);
+  const dashboard = useDashboardPanels({ session, site, range, active: overview, onSignOut, onRefresh: onDashboardRefresh });
+  const pending = overview ? dashboard.pending : loaded?.attempt !== attempt;
   const lastPage = loaded?.entries && !pending ? Math.max(1, Math.ceil(loaded.entries.total / pageSize)) : null;
 
   useEffect(() => {
-    if (lastPage !== null && page > lastPage && location.hash === workspaceHash(route)) {
+    if (!overview && lastPage !== null && page > lastPage && location.hash === workspaceHash(route)) {
       navigate({ ...route, page: lastPage }, true);
     }
-  }, [lastPage, navigate, page, route]);
+  }, [lastPage, navigate, overview, page, route]);
 
   useEffect(() => {
     let connection = Symbol();
@@ -177,19 +185,14 @@ function SiteView({ session, site, route, navigate, onSignOut }: {
   }, [session, site]);
 
   useEffect(() => {
+    if (overview) return;
     const controller = new AbortController();
     const dates = getTimeRange(range, timezone);
-    if (overview) {
-      const snapshot = dashboardSnapshot.current;
-      snapshot.coveredAlert = snapshot.latestAlert;
-      snapshot.startedAt = performance.now();
-    }
     const save = (value: Omit<Result, 'key' | 'attempt'>) => {
       if (!controller.signal.aborted) setResult({ key, attempt, ...value });
     };
-    const task = overview
-      ? api.dashboard(session, site, dates, controller.signal).then(dashboard => save({ dashboard }))
-      : api.entries(session, site, dates, page, pageSize, controller.signal).then(entries => save({ entries }));
+    const task = api.entries(session, site, dates, page, pageSize, controller.signal)
+      .then(entries => save({ entries }));
     task.catch(failure => {
       if (controller.signal.aborted) return;
       if (failure instanceof ApiError && failure.status === 401) {
@@ -197,10 +200,9 @@ function SiteView({ session, site, route, navigate, onSignOut }: {
       } else {
         setResult(previous => {
           const lastResult = previous?.key === key ? previous : null;
-          const message = overview ? 'Venue analytics could not be loaded.' : 'Visit records could not be loaded.';
-          const error = lastResult?.dashboard || lastResult?.entries
+          const error = lastResult?.entries
             ? 'Refresh failed. Showing the previous snapshot.'
-            : message;
+            : 'Visit records could not be loaded.';
           return { ...lastResult, key, attempt, error };
         });
       }
@@ -212,11 +214,11 @@ function SiteView({ session, site, route, navigate, onSignOut }: {
     const { coveredAlert, startedAt } = dashboardSnapshot.current;
     if (!overview || pending || alertReceipt <= coveredAlert) return;
     const delay = Math.max(0, dashboardRefreshInterval - (performance.now() - startedAt));
-    const timer = window.setTimeout(() => setAttempt(value => value + 1), delay);
+    const timer = window.setTimeout(dashboard.refresh, delay);
     return () => window.clearTimeout(timer);
-  }, [overview, key, pending, alertReceipt]);
+  }, [overview, pending, alertReceipt, dashboard.refresh]);
 
-  const refresh = () => setAttempt(value => value + 1);
+  const refresh = overview ? dashboard.refresh : () => setAttempt(value => value + 1);
   return <>
     <header className="page-head">
       <div>
@@ -237,11 +239,11 @@ function SiteView({ session, site, route, navigate, onSignOut }: {
           onClick={refresh} isLoading={pending} />
       </div>
     </header>
-    {loaded?.error && <ErrorPanel message={loaded.error} onRetry={refresh} />}
+    {!overview && loaded?.error && <ErrorPanel message={loaded.error} onRetry={refresh} />}
     <Suspense fallback={<div className="loading-state" role="status"><Spinner /> Loading view…</div>}>
-      {overview ? <Dashboard data={loaded?.dashboard ?? null} alerts={alerts} status={status} connection={connection} zones={site.zones}
+      {overview ? <Dashboard panels={dashboard.panels} onRetry={dashboard.retry} alerts={alerts} status={status} connection={connection} zones={site.zones}
         openVisitsHref={workspaceHash({ ...route, view: 'entries', page: 1, openOnly: true })}
-        range={range} zone={timezone} isLoading={!loaded} liveUpdate={liveUpdate} zoneReadings={zoneReadings} /> :
+        range={range} zone={timezone} liveUpdate={liveUpdate} zoneReadings={zoneReadings} /> :
         (!loaded?.error || loaded.entries) && <Entries entries={loaded?.entries ?? null}
           loading={!loaded} zone={timezone} openOnly={route.openOnly}
           onOpenOnly={openOnly => navigate({ ...route, openOnly })}

@@ -1,5 +1,5 @@
 // Adapted from the Astryx Analytics, Portfolio, and Service Monitoring Dashboard templates (MIT).
-import { useId, useState } from 'react';
+import { useId, useState, type ReactNode } from 'react';
 import { Badge } from '@astryxdesign/core/Badge';
 import { Button } from '@astryxdesign/core/Button';
 import { Card } from '@astryxdesign/core/Card';
@@ -15,15 +15,22 @@ import {
   Area, AreaChart, CartesianGrid, Line, LineChart, Pie, PieChart, ResponsiveContainer,
   Tooltip, XAxis, YAxis,
 } from 'recharts';
-import { percentChange, type DashboardData, type LiveStatus, type LiveUpdate, type Zone } from './api';
+import { percentChange, type DashboardPanel, type DashboardPanelData, type LiveStatus, type LiveUpdate, type Zone } from './api';
 import { formatDateTime, formatTime, nextLocalDay, type RangePreset } from './time';
 import './dashboard.css';
 
 type AlertUpdate = Extract<LiveUpdate, { type: 'alert' }>;
 export type OccupancyReading = { occupancy: number; timestamp: number; connection: symbol };
+export type PanelState<Data = unknown> = {
+  data: Data | undefined;
+  status: 'loading' | 'ready' | 'error' | 'idle';
+  revision?: number;
+};
+export type DashboardPanels = { [Panel in DashboardPanel]: PanelState<DashboardPanelData[Panel]> };
 
 export interface DashboardProps {
-  data: DashboardData | null;
+  panels: DashboardPanels;
+  onRetry: (panel: DashboardPanel) => void;
   alerts: AlertUpdate[];
   liveUpdate: OccupancyReading | null;
   zones: Zone[];
@@ -33,7 +40,6 @@ export interface DashboardProps {
   range: RangePreset;
   zone: string;
   openVisitsHref: string;
-  isLoading?: boolean;
 }
 
 const ranges: Record<RangePreset, string> = {
@@ -45,19 +51,19 @@ const feedStatus: Record<LiveStatus, { label: string; variant: StatusDotVariant 
   disconnected: { label: 'Offline', variant: 'neutral' },
 };
 const genders = [
-  { key: 'male', label: 'Male', fill: 'var(--blue, #315de8)' },
-  { key: 'female', label: 'Female', fill: 'var(--teal, #0e9c89)' },
-  { key: 'unknown', label: 'Unknown', fill: '#919caf' },
+  { key: 'male', label: 'Male', fill: 'var(--chart-blue)' },
+  { key: 'female', label: 'Female', fill: 'var(--chart-teal)' },
+  { key: 'unknown', label: 'Unknown', fill: 'var(--chart-unknown)' },
 ] as const;
-const seriesBlue = 'var(--blue, #315de8)';
-const seriesPrior = '#64748b';
+const seriesBlue = 'var(--chart-blue)';
+const seriesPrior = 'var(--chart-prior)';
 const countFormat = new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 });
 const percentFormat = new Intl.NumberFormat(undefined, {
   maximumFractionDigits: 1, style: 'percent', signDisplay: 'exceptZero',
 });
 
 function MetricCard({
-  label, icon: Icon, tone, value, unit, comparison, comparisonLabel, fallback, isLoading, updated,
+  label, icon: Icon, tone, value, unit, comparison, comparisonLabel, fallback, updated, children,
 }: {
   label: string;
   icon: LucideIcon;
@@ -66,9 +72,9 @@ function MetricCard({
   unit: string;
   comparison: number | null | undefined;
   comparisonLabel?: string;
-  fallback: string;
-  isLoading?: boolean;
+  fallback?: string;
   updated?: string;
+  children?: ReactNode;
 }) {
   const Direction = (comparison ?? 0) < 0 ? ArrowDownRight : ArrowUpRight;
 
@@ -83,21 +89,18 @@ function MetricCard({
           <strong>{value === null ? '—' : countFormat.format(value)}</strong>
           {value !== null && <Text type="supporting" color="secondary">{unit}</Text>}
         </div>
-        <HStack gap={2} vAlign="center" wrap="wrap">
-          {comparison != null && value != null ? (
-            <>
-              <Badge
-                variant="blue"
-                label={percentFormat.format(comparison / 100)}
-                icon={comparison !== 0 && <Direction size={13} aria-hidden />}
-              />
-              <Text type="supporting" color="secondary">{comparisonLabel ?? 'vs. same time yesterday'}</Text>
-            </>
-          ) : (
-            <Text type="supporting" color="secondary">{isLoading && value === null ? 'Loading…' : fallback}</Text>
-          )}
-        </HStack>
+        {comparison != null && value != null ? (
+          <HStack gap={2} vAlign="center" wrap="wrap">
+            <Badge
+              variant="blue"
+              label={percentFormat.format(comparison / 100)}
+              icon={comparison !== 0 && <Direction size={13} aria-hidden />}
+            />
+            <Text type="supporting" color="secondary">{comparisonLabel ?? 'vs. same time yesterday'}</Text>
+          </HStack>
+        ) : fallback && <Text type="supporting" color="secondary">{fallback}</Text>}
         {updated && <Text type="supporting" color="secondary">{updated}</Text>}
+        {children}
       </VStack>
     </Card>
   );
@@ -121,11 +124,48 @@ function PanelTitle({ title, subtitle }: { title: string; subtitle: string }) {
   );
 }
 
-function ChartEmpty({ loading, description }: { loading?: boolean; description: string }) {
+function PanelStatus({ state, label, onRetry, fallback, comparison }: {
+  state: PanelState;
+  label: string;
+  onRetry: () => void;
+  fallback?: string;
+  comparison?: boolean;
+}) {
+  const retained = state.data !== undefined;
+  const copy = comparison ? {
+    loading: 'Loading yesterday’s comparison…',
+    refreshing: 'Updating yesterday’s comparison…',
+    failed: 'Yesterday’s comparison is unavailable.',
+    stale: 'Could not update yesterday’s comparison.',
+  } : {
+    loading: 'Loading…',
+    refreshing: 'Refreshing… Showing the last snapshot.',
+    failed: 'Temporarily unavailable.',
+    stale: 'Refresh failed. Showing the last snapshot.',
+  };
+  const message = state.status === 'ready' ? fallback
+    : state.status === 'error' ? retained ? copy.stale : copy.failed
+      : retained ? copy.refreshing : copy.loading;
+  if (!message) return null;
+
   return (
-    <div className="dashboard-chart-empty" role="status">
+    <HStack gap={2} vAlign="center" wrap="wrap">
+      <div role="status" aria-label={label}>
+        <Text type="supporting" color="secondary">{message}</Text>
+      </div>
+      {state.status === 'error' &&
+        <Button label={`Retry ${label}`} variant="secondary" size="sm" onClick={onRetry} />}
+    </HStack>
+  );
+}
+
+function ChartEmpty({ state, label, description, onRetry }: {
+  state: PanelState; label: string; description: string; onRetry: () => void;
+}) {
+  return (
+    <div className="dashboard-chart-empty">
       <span className="dashboard-empty-icon"><Activity size={21} aria-hidden /></span>
-      <Text type="supporting" color="secondary">{loading ? 'Loading analytics…' : description}</Text>
+      <PanelStatus state={state} label={label} onRetry={onRetry} fallback={description} />
     </div>
   );
 }
@@ -173,10 +213,12 @@ function HistoryTable<Key extends string>({ label, caption, zone, points, column
 }
 
 const chartMargin = { left: 0, right: 14, top: 9, bottom: 0 };
-const chartTick = { fill: 'var(--muted, #53647a)', fontSize: 12 };
-const tooltipStyle = {
-  background: '#fff', border: '1px solid var(--line, #e2e7ef)', borderRadius: 10,
-  boxShadow: '0 8px 20px rgba(24, 39, 68, 0.08)', fontSize: 13,
+const chartTick = { fill: 'var(--muted)', fontSize: 12 };
+const tooltipColor = { color: 'var(--ink)' };
+const tooltipTheme = {
+  contentStyle: { ...tooltipColor, background: 'var(--surface)', border: '1px solid var(--line)', borderRadius: 10, fontSize: 13 },
+  labelStyle: tooltipColor,
+  itemStyle: tooltipColor,
 };
 
 function distinctTicks(points: { timestamp: number }[], format: (timestamp: number) => string): number[] {
@@ -267,26 +309,32 @@ function ZoneOccupancy({ zones, zoneReadings, status, connection, zone, openVisi
   );
 }
 
-export function Dashboard({ data, alerts, liveUpdate, status, connection, range, zone, isLoading, zones, zoneReadings, openVisitsHref }: DashboardProps) {
+function comparePanels(current: PanelState<number | null>, prior: PanelState<number | null>) {
+  return current.status === 'ready' && prior.status === 'ready' && current.revision === prior.revision
+    ? percentChange(current.data ?? null, prior.data ?? null) : null;
+}
+
+export function Dashboard({ panels, onRetry, alerts, liveUpdate, status, connection, range, zone, zones, zoneReadings, openVisitsHref }: DashboardProps) {
   const gradientId = useId();
-  const occupancy = data?.occupancy ?? [];
-  const previousDay = range === 'today' && data?.previousOccupancy.length
-    ? new Map(data.previousOccupancy.map(point => [nextLocalDay(point.timestamp, zone), point.occupancy]))
+  const { occupancy: occupancyPanel, priorOccupancy, demographics: demographicPanel, footfall, priorFootfall, dwell, priorDwell } = panels;
+  const occupancy = occupancyPanel.data?.points ?? [];
+  const previousDay = range === 'today' && occupancyPanel.status === 'ready' && priorOccupancy.status === 'ready'
+    && occupancyPanel.revision === priorOccupancy.revision && priorOccupancy.data?.points.length
+    ? new Map(priorOccupancy.data.points.map(point => [nextLocalDay(point.timestamp, zone), point.occupancy]))
     : null;
   const occupancySeries = previousDay
     ? occupancy.map(point => ({ ...point, yesterday: previousDay.get(point.timestamp) }))
     : occupancy;
   const hasPriorDay = occupancy.some(point => previousDay?.has(point.timestamp));
-  const demographics = data?.demographics ?? [];
-  const liveOccupancy = liveUpdate?.occupancy ?? data?.liveOccupancy ?? null;
-  const baseline = data?.comparison.occupancyBaseline;
+  const demographics = demographicPanel.data ?? [];
+  const liveOccupancy = liveUpdate?.occupancy ?? occupancyPanel.data?.liveOccupancy ?? null;
+  const baseline = priorOccupancy.status === 'ready' ? priorOccupancy.data?.baseline : null;
   const liveReading = status === 'connected' && liveUpdate?.connection === connection;
   const occupancyComparison = liveReading ? percentChange(liveOccupancy, baseline ?? null) : null;
   const currentReading = liveUpdate && new Intl.DateTimeFormat(undefined, {
     hour: 'numeric', minute: '2-digit', second: '2-digit', timeZone: zone,
   }).format(liveUpdate.timestamp);
-  const unavailable = data?.unavailable ?? [];
-  const noDemographics = unavailable.includes('demographics') ? 'Demographics are temporarily unavailable.' : 'No demographics for this period.';
+  const noDemographics = 'No demographics for this period.';
   const groups = genders.map(gender => ({
     ...gender, count: demographics.length
       ? demographics.reduce((sum, point) => sum + point[gender.key], 0) / demographics.length
@@ -299,27 +347,37 @@ export function Dashboard({ data, alerts, liveUpdate, status, connection, range,
     ? formatTime(value, zone) : calendarFormat.format(value);
 
   return (
-    <div className="dashboard" aria-busy={isLoading || undefined}>
+    <div className="dashboard">
       <Grid columns={{ minWidth: 205, max: 3, repeat: 'fit' }} gap={4}>
         <MetricCard
           label="Live occupancy" icon={Users} tone="blue" value={liveOccupancy} unit="people"
           comparison={occupancyComparison} comparisonLabel="vs. yesterday’s hourly average"
           fallback={liveOccupancy === null ? 'Awaiting a live reading' : liveReading ? 'People currently inside' : 'Latest received count'}
           updated={currentReading ? `${liveReading ? 'Updated' : 'Last known at'} ${currentReading} venue time` : undefined}
-        />
+        >
+          {range !== 'today' && <PanelStatus state={priorOccupancy} label="yesterday’s occupancy comparison"
+            onRetry={() => onRetry('priorOccupancy')} comparison />}
+        </MetricCard>
         <MetricCard
-          label="Today's footfall" icon={Footprints} tone="teal" value={data?.footfall ?? null} unit="entries"
-          comparison={data?.comparison.footfall}
-          fallback={unavailable.includes('footfall') ? 'Footfall is temporarily unavailable.' : 'Entries recorded today'}
-          isLoading={isLoading}
-        />
+          label="Today's footfall" icon={Footprints} tone="teal" value={footfall.data ?? null} unit="entries"
+          comparison={comparePanels(footfall, priorFootfall)}
+          fallback={footfall.status === 'ready' ? 'Entries recorded today' : undefined}
+        >
+          <PanelStatus state={footfall} label="today’s footfall" onRetry={() => onRetry('footfall')} />
+          {footfall.data !== undefined && <PanelStatus state={priorFootfall} label="yesterday’s footfall"
+            onRetry={() => onRetry('priorFootfall')} comparison />}
+        </MetricCard>
         <MetricCard
-          label="Today’s average dwell time" icon={Clock3} tone="violet" value={data?.averageDwellMinutes ?? null} unit="min"
-          comparison={data?.comparison.dwell}
-          fallback={unavailable.includes('dwell') ? 'Dwell time is temporarily unavailable.'
-            : data?.averageDwellMinutes == null ? 'No dwell times recorded today' : 'Based on recorded dwell times'}
-          isLoading={isLoading}
-        />
+          label="Today’s average dwell time" icon={Clock3} tone="violet" value={dwell.data ?? null} unit="min"
+          comparison={comparePanels(dwell, priorDwell)}
+          fallback={dwell.status === 'ready'
+            ? dwell.data == null ? 'No dwell times recorded today' : 'Based on recorded dwell times'
+            : undefined}
+        >
+          <PanelStatus state={dwell} label="today’s dwell time" onRetry={() => onRetry('dwell')} />
+          {dwell.data != null && <PanelStatus state={priorDwell} label="yesterday’s dwell time"
+            onRetry={() => onRetry('priorDwell')} comparison />}
+        </MetricCard>
       </Grid>
 
       <ZoneOccupancy zones={zones} zoneReadings={zoneReadings} status={status} connection={connection} zone={zone}
@@ -336,6 +394,10 @@ export function Dashboard({ data, alerts, liveUpdate, status, connection, range,
                 </div>
                 : <Badge label={ranges[range]} variant="neutral" />}
             </div>
+            {occupancy.length > 0 && <PanelStatus state={occupancyPanel} label="historical occupancy"
+              onRetry={() => onRetry('occupancy')} />}
+            {range === 'today' && <PanelStatus state={priorOccupancy} label="yesterday’s occupancy comparison"
+              onRetry={() => onRetry('priorOccupancy')} comparison />}
             <div className="dashboard-chart dashboard-chart--main">
               {occupancy.length ? (
                 <ResponsiveContainer width="100%" height="100%">
@@ -346,14 +408,15 @@ export function Dashboard({ data, alerts, liveUpdate, status, connection, range,
                         <stop offset="100%" stopColor={seriesBlue} stopOpacity={0.01} />
                       </linearGradient>
                     </defs>
-                    <CartesianGrid vertical={false} stroke="var(--line, #e2e7ef)" strokeDasharray="4 4" />
+                    <CartesianGrid vertical={false} stroke="var(--chart-grid)" strokeDasharray="4 4" />
                     <XAxis
                       dataKey="timestamp" type="number" domain={['dataMin', 'dataMax']}
                       ticks={distinctTicks(occupancy, axisTime)} tickFormatter={axisTime} tick={chartTick}
                       tickLine={false} axisLine={false} minTickGap={22}
                     />
                     <YAxis width={36} tick={chartTick} tickLine={false} axisLine={false} allowDecimals={false} />
-                    <Tooltip labelFormatter={value => formatDateTime(Number(value), zone)} contentStyle={tooltipStyle} />
+                    <Tooltip labelFormatter={value => formatDateTime(Number(value), zone)}
+                      cursor={{ stroke: 'var(--chart-grid)' }} {...tooltipTheme} />
                     <Area
                       dataKey="occupancy" name={hasPriorDay ? 'Today' : 'Occupancy'} stroke={seriesBlue} fill={`url(#${gradientId})`}
                       type="monotone" strokeWidth={2.5} dot={occupancy.length === 1} isAnimationActive={false}
@@ -363,8 +426,8 @@ export function Dashboard({ data, alerts, liveUpdate, status, connection, range,
                       dot={occupancy.length === 1} isAnimationActive={false} />}
                   </AreaChart>
                 </ResponsiveContainer>
-              ) : <ChartEmpty loading={isLoading} description={unavailable.includes('occupancy')
-                ? 'Historical occupancy is temporarily unavailable.' : 'No occupancy readings for this period.'} />}
+              ) : <ChartEmpty state={occupancyPanel} label="historical occupancy"
+                description="No occupancy readings for this period." onRetry={() => onRetry('occupancy')} />}
             </div>
             {occupancy.length > 0 && <HistoryTable label="Occupancy" points={occupancySeries} zone={zone}
               caption={hasPriorDay ? 'Hourly averages (people), with yesterday aligned by local hour' : 'Hourly occupancy averages (people)'}
@@ -383,19 +446,21 @@ export function Dashboard({ data, alerts, liveUpdate, status, connection, range,
                 {visibleGroups.map(group => <Swatch key={group.key} label={group.label} fill={group.fill} />)}
               </div>
             </div>
+            {demographics.length > 0 && <PanelStatus state={demographicPanel} label="demographic trends"
+              onRetry={() => onRetry('demographics')} />}
             <div className="dashboard-chart dashboard-chart--trends">
               {demographics.length ? (
                 <ResponsiveContainer width="100%" height="100%">
                   <LineChart data={demographics} margin={chartMargin} title="Demographic trends over time">
-                    <CartesianGrid vertical={false} stroke="var(--line, #e2e7ef)" strokeDasharray="4 4" />
+                    <CartesianGrid vertical={false} stroke="var(--chart-grid)" strokeDasharray="4 4" />
                     <XAxis
                       dataKey="timestamp" type="number" domain={['dataMin', 'dataMax']}
                       ticks={distinctTicks(demographics, axisTime)} tickFormatter={axisTime} tick={chartTick}
                       tickLine={false} axisLine={false} minTickGap={22}
                     />
                     <YAxis width={36} tick={chartTick} tickLine={false} axisLine={false} allowDecimals={false} />
-                      <Tooltip labelFormatter={value => formatDateTime(Number(value), zone)} contentStyle={tooltipStyle}
-                        formatter={value => countFormat.format(Number(value))} />
+                    <Tooltip labelFormatter={value => formatDateTime(Number(value), zone)}
+                      formatter={value => countFormat.format(Number(value))} cursor={{ stroke: 'var(--chart-grid)' }} {...tooltipTheme} />
                     {visibleGroups.map(group => (
                       <Line
                         key={group.key} dataKey={group.key} name={group.label} stroke={group.fill} type="monotone"
@@ -405,7 +470,8 @@ export function Dashboard({ data, alerts, liveUpdate, status, connection, range,
                     ))}
                   </LineChart>
                 </ResponsiveContainer>
-              ) : <ChartEmpty loading={isLoading} description={noDemographics} />}
+              ) : <ChartEmpty state={demographicPanel} label="demographic trends"
+                description={noDemographics} onRetry={() => onRetry('demographics')} />}
             </div>
             {demographics.length > 0 && <HistoryTable label="Demographics" points={demographics} zone={zone}
               caption="Hourly averages by recorded gender (people)" columns={visibleGroups} />}
@@ -417,16 +483,17 @@ export function Dashboard({ data, alerts, liveUpdate, status, connection, range,
             <PanelTitle title="Audience breakdown" subtitle="Average occupancy by recorded gender" />
             {demographics.length ? (
               <>
+                <PanelStatus state={demographicPanel} label="audience breakdown" onRetry={() => onRetry('demographics')} />
                 <div className="dashboard-donut">
                   <ResponsiveContainer width="100%" height="100%">
                     <PieChart title="Audience breakdown by recorded gender">
                       <Pie
-                        data={visitorCount > 0 ? visibleGroups.filter(group => group.count > 0) : [{ label: 'No visitors', count: 1, fill: '#e9edf4' }]}
+                        data={visitorCount > 0 ? visibleGroups.filter(group => group.count > 0) : [{ label: 'No visitors', count: 1, fill: 'var(--chart-empty)' }]}
                         dataKey="count" nameKey="label" innerRadius="70%" outerRadius="93%" startAngle={90} endAngle={-270}
                         paddingAngle={visibleGroups.filter(group => group.count > 0).length > 1 ? 3 : 0}
                         stroke="none" cornerRadius={4} isAnimationActive={false}
                       />
-                      {visitorCount > 0 && <Tooltip contentStyle={tooltipStyle} formatter={value => countFormat.format(Number(value))} />}
+                      {visitorCount > 0 && <Tooltip formatter={value => countFormat.format(Number(value))} {...tooltipTheme} />}
                     </PieChart>
                   </ResponsiveContainer>
                   <div className="dashboard-donut-center" aria-hidden>
@@ -444,7 +511,8 @@ export function Dashboard({ data, alerts, liveUpdate, status, connection, range,
                   ))}
                 </ul>
               </>
-            ) : <ChartEmpty loading={isLoading} description={noDemographics} />}
+            ) : <ChartEmpty state={demographicPanel} label="audience breakdown"
+              description={noDemographics} onRetry={() => onRetry('demographics')} />}
           </VStack>
         </Card>
       </div>

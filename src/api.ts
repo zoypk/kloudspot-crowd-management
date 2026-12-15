@@ -1,6 +1,6 @@
 import { IANAZone } from 'luxon'
 import { io } from 'socket.io-client'
-import { demoDashboard, demoEntries, demoSites, subscribeDemo } from './demo'
+import { demoDashboardPanel, demoEntries, demoSites, subscribeDemo } from './demo'
 import { getPreviousRange, getTimeRange, type TimeRange } from './time'
 
 const apiUrl = (import.meta.env.VITE_API_URL || 'https://hiring-dev.internal.kloudspot.com').replace(/\/$/, '')
@@ -39,20 +39,27 @@ export interface DemographicPoint {
   unknown: number
 }
 
-export interface DashboardData {
-  liveOccupancy: number | null
-  footfall: number | null
-  averageDwellMinutes: number | null
-  occupancy: OccupancyPoint[]
-  previousOccupancy: OccupancyPoint[]
+export interface DashboardPanelData {
+  occupancy: { points: OccupancyPoint[]; liveOccupancy: number | null }
   demographics: DemographicPoint[]
-  unavailable?: ('occupancy' | 'demographics' | 'footfall' | 'dwell')[]
-  comparison: {
-    occupancy: number | null
-    occupancyBaseline: number | null
-    footfall: number | null
-    dwell: number | null
-  }
+  footfall: number
+  dwell: number | null
+  priorOccupancy: { points: OccupancyPoint[]; baseline: number | null }
+  priorFootfall: number
+  priorDwell: number | null
+}
+
+export type DashboardPanel = keyof DashboardPanelData
+
+export interface DashboardQuery {
+  range: TimeRange
+  today: TimeRange
+  yesterday: TimeRange
+}
+
+export function getDashboardQuery(site: Site, range: TimeRange, now = Date.now()): DashboardQuery {
+  const today = getTimeRange('today', site.timezone, now)
+  return { range, today, yesterday: getPreviousRange(today, site.timezone) }
 }
 
 export type VisitorRecord = {
@@ -216,55 +223,36 @@ export const api = {
     })
   },
 
-  async dashboard(session: Session, site: Site, range: TimeRange, signal?: AbortSignal): Promise<DashboardData> {
-    if (session.mode === 'demo') return demoDashboard(site, range)
-    const today = getTimeRange('today', site.timezone)
-    const yesterday = getPreviousRange(today, site.timezone)
-    const results = await Promise.allSettled([
-      analytics('occupancy', session, site, range, signal).then((data) => occupancyPoints(data.buckets)),
-      analytics('demographics', session, site, range, signal).then((data) => demographicPoints(data.buckets)),
-      analytics('footfall', session, site, today, signal).then((data) => metric(data.footfall)),
-      analytics('dwell', session, site, today, signal).then(dwellMinutes),
-      analytics('occupancy', session, site, yesterday, signal).then((data) => occupancyPoints(data.buckets)),
-      analytics('footfall', session, site, yesterday, signal).then((data) => metric(data.footfall)),
-      analytics('dwell', session, site, yesterday, signal).then(dwellMinutes),
-    ])
+  async dashboardPanel<Panel extends DashboardPanel>(
+    session: Session, site: Site, query: DashboardQuery, panel: Panel, signal?: AbortSignal,
+  ): Promise<DashboardPanelData[Panel]> {
     signal?.throwIfAborted()
-    for (const result of results) {
-      if (result.status === 'rejected' && result.reason instanceof ApiError && result.reason.status === 401) {
-        throw result.reason
-      }
-    }
+    if (session.mode === 'demo') return demoDashboardPanel(site, query, panel)
 
-    const [occupancy, demographics, footfall, dwell, priorOccupancy, priorFootfall, priorDwell] = results
-    const unavailable: NonNullable<DashboardData['unavailable']> = []
-    if (occupancy.status === 'rejected') unavailable.push('occupancy')
-    if (demographics.status === 'rejected') unavailable.push('demographics')
-    if (footfall.status === 'rejected') unavailable.push('footfall')
-    if (dwell.status === 'rejected') unavailable.push('dwell')
-    if (unavailable.length === 4 && occupancy.status === 'rejected') throw occupancy.reason
-
-    const todayFootfall = footfall.status === 'fulfilled' ? footfall.value : null
-    const averageDwellMinutes = dwell.status === 'fulfilled' ? dwell.value : null
-    const previousOccupancy = priorOccupancy.status === 'fulfilled' ? priorOccupancy.value : []
-    const priorHour = previousOccupancy.at(-1)
-    return {
-      liveOccupancy: null,
-      footfall: todayFootfall,
-      averageDwellMinutes,
-      occupancy: occupancy.status === 'fulfilled' ? occupancy.value : [],
-      previousOccupancy,
-      demographics: demographics.status === 'fulfilled' ? demographics.value : [],
-      unavailable,
-      comparison: {
-        occupancy: null,
-        occupancyBaseline: priorHour && priorHour.timestamp <= yesterday.toUtc && yesterday.toUtc - priorHour.timestamp < 3_600_000
+    const { range, today, yesterday } = query
+    const load = (path: string, period: TimeRange) => analytics(path, session, site, period, signal)
+    const loadOccupancy = (period: TimeRange) => load('occupancy', period).then(data => occupancyPoints(data.buckets))
+    const loadFootfall = (period: TimeRange) => load('footfall', period).then(data => metric(data.footfall))
+    const loadDwell = (period: TimeRange) => load('dwell', period).then(dwellMinutes)
+    const panels: { [Key in DashboardPanel]: () => Promise<DashboardPanelData[Key]> } = {
+      occupancy: async () => ({ points: await loadOccupancy(range), liveOccupancy: null }),
+      demographics: () => load('demographics', range).then(data => demographicPoints(data.buckets)),
+      footfall: () => loadFootfall(today),
+      dwell: () => loadDwell(today),
+      priorOccupancy: async () => {
+        const points = await loadOccupancy(yesterday)
+        const priorHour = points.at(-1)
+        const baseline = priorHour && priorHour.timestamp <= yesterday.toUtc && yesterday.toUtc - priorHour.timestamp < 3_600_000
           ? priorHour.occupancy
-          : null,
-        footfall: percentChange(todayFootfall, priorFootfall.status === 'fulfilled' ? priorFootfall.value : null),
-        dwell: percentChange(averageDwellMinutes, priorDwell.status === 'fulfilled' ? priorDwell.value : null),
+          : null
+        return { points, baseline }
       },
+      priorFootfall: () => loadFootfall(yesterday),
+      priorDwell: () => loadDwell(yesterday),
     }
+    const data = await panels[panel]()
+    signal?.throwIfAborted()
+    return data
   },
 
   async entries(session: Session, site: Site, range: TimeRange, page: number, pageSize: number, signal?: AbortSignal): Promise<EntriesData> {
