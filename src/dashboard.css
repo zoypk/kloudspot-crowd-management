@@ -106,6 +106,50 @@
 .dashboard-chart--main { height: 244px; }
 .dashboard-chart--trends { height: 218px; }
 
+.dashboard-history { min-width: 0; border-top: 1px solid var(--line); }
+.dashboard-history summary {
+  align-content: center;
+  min-height: 44px;
+  padding-inline: 4px;
+  cursor: pointer;
+  color: var(--ink);
+  font-weight: 650;
+}
+
+.dashboard-history-scroll {
+  max-height: 18rem;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+
+.dashboard-history :is(summary, .dashboard-history-scroll):focus-visible {
+  outline: 2px solid var(--blue);
+  outline-offset: 2px;
+}
+
+.dashboard-history table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+
+.dashboard-history caption {
+  padding: 8px 10px;
+  color: var(--muted);
+  text-align: start;
+}
+
+.dashboard-history :is(th, td) {
+  padding: 7px 10px;
+  border-top: 1px solid var(--line);
+  text-align: end;
+}
+
+.dashboard-history th:first-child { text-align: start; }
+.dashboard-history tbody th { font-weight: 500; }
+
 .dashboard-donut {
   height: 154px;
   max-width: 220px;

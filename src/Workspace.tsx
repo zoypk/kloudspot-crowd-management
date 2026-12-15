@@ -1,5 +1,5 @@
 // Adapted from the Astryx Sidebar Shell template (MIT).
-import { lazy, Suspense, useEffect, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { AppShell } from '@astryxdesign/core/AppShell';
 import { SideNav, SideNavItem, SideNavSection } from '@astryxdesign/core/SideNav';
 import { Button } from '@astryxdesign/core/Button';
@@ -10,36 +10,39 @@ import { EmptyState } from '@astryxdesign/core/EmptyState';
 import { Avatar } from '@astryxdesign/core/Avatar';
 import { Building2, LayoutDashboard, ListOrdered, LogOut, RefreshCw } from 'lucide-react';
 import { api, ApiError, type DashboardData, type EntriesData, type LiveStatus, type LiveUpdate, type Session, type Site } from './api';
-import { getTimeRange, type RangePreset } from './time';
+import { getTimeRange } from './time';
+import { defaultWorkspaceRoute, parseWorkspaceHash, rangeOptions, workspaceHash, type WorkspaceRoute } from './workspaceRoute';
 import { Brand } from './Login';
 import type { OccupancyReading } from './Dashboard';
 
 const Dashboard = lazy(() => import('./Dashboard').then(module => ({ default: module.Dashboard })));
 const Entries = lazy(() => import('./Entries').then(module => ({ default: module.Entries })));
-
-type Route = 'overview' | 'entries' | 'openVisits';
-const currentRoute = (): Route => {
-  if (location.hash === '#/entries?open=1') return 'openVisits';
-  return location.hash === '#/entries' ? 'entries' : 'overview';
-};
-const rangeOptions = [
-  { value: 'today', label: 'Today' },
-  { value: 'yesterday', label: 'Yesterday' },
-  { value: 'last7', label: 'Last 7 days' },
-  { value: 'last30', label: 'Last 30 days' },
-] satisfies { value: RangePreset; label: string }[];
+const dashboardRefreshInterval = 30_000;
+const recentAlertLimit = 256;
 
 export default function Workspace({ session, onSignOut }: { session: Session; onSignOut: (message?: string) => void }) {
-  const [route, setRoute] = useState(currentRoute);
+  const [hash, setHash] = useState(() => location.hash);
   const [sites, setSites] = useState<Site[] | null>(null);
-  const [selection, setSelection] = useState('');
   const [error, setError] = useState('');
   const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
-    const change = () => setRoute(currentRoute());
+    const change = () => setHash(location.hash);
+    window.addEventListener('popstate', change);
     window.addEventListener('hashchange', change);
-    return () => window.removeEventListener('hashchange', change);
+    return () => {
+      window.removeEventListener('popstate', change);
+      window.removeEventListener('hashchange', change);
+    };
+  }, []);
+
+  const navigate = useCallback((route: WorkspaceRoute, replace = false) => {
+    const next = workspaceHash(route);
+    if (location.hash !== next) {
+      if (replace) history.replaceState(null, '', next);
+      else history.pushState(null, '', next);
+    }
+    setHash(next);
   }, []);
 
   useEffect(() => {
@@ -57,7 +60,19 @@ export default function Workspace({ session, onSignOut }: { session: Session; on
     return () => controller.abort();
   }, [session, attempt, onSignOut]);
 
-  const site = sites?.find(value => value.siteId === selection) ?? sites?.[0];
+  const requestedRoute = parseWorkspaceHash(hash) ?? defaultWorkspaceRoute;
+  const site = sites?.find(value => value.siteId === requestedRoute.siteId) ?? sites?.[0];
+  const route = site && requestedRoute.siteId !== site.siteId
+    ? { ...requestedRoute, siteId: site.siteId, page: requestedRoute.siteId ? 1 : requestedRoute.page }
+    : requestedRoute;
+  const canonicalHash = workspaceHash(route);
+  useEffect(() => {
+    if (sites && hash === location.hash && canonicalHash !== hash) {
+      history.replaceState(null, '', canonicalHash);
+      setHash(canonicalHash);
+    }
+  }, [sites, hash, canonicalHash]);
+
   const sideNav = <SideNav className="sidebar" header={<Brand />}
     footer={<div className="sidebar-foot">
       <Avatar className="sidebar-avatar" name={session.mode === 'demo' ? 'Demo workspace' : session.email}
@@ -70,8 +85,10 @@ export default function Workspace({ session, onSignOut }: { session: Session; on
         icon={<LogOut size={17} />} onClick={() => onSignOut()} />
     </div>}>
     <SideNavSection title="Workspace" className="workspace-section">
-      <SideNavItem label="Overview" href="#/overview" icon={<LayoutDashboard size={18} />} isSelected={route === 'overview'} />
-      <SideNavItem label="Crowd entries" href="#/entries" icon={<ListOrdered size={18} />} isSelected={route !== 'overview'} />
+      <SideNavItem label="Overview" href={workspaceHash({ ...route, view: 'overview' })}
+        icon={<LayoutDashboard size={18} />} isSelected={route.view === 'overview'} />
+      <SideNavItem label="Crowd entries" href={workspaceHash({ ...route, view: 'entries', openOnly: false })}
+        icon={<ListOrdered size={18} />} isSelected={route.view === 'entries'} />
     </SideNavSection>
   </SideNav>;
 
@@ -81,7 +98,8 @@ export default function Workspace({ session, onSignOut }: { session: Session; on
       <div className="venue-switch">
         <Building2 size={17} aria-hidden="true" />
         {sites && site ? <Selector label="Venue" isLabelHidden variant="ghost" value={site.siteId}
-          options={sites.map(item => ({ value: item.siteId, label: item.name }))} onChange={setSelection} />
+          options={sites.map(item => ({ value: item.siteId, label: item.name }))}
+          onChange={siteId => navigate({ ...route, siteId, page: 1 })} />
           : <span>Venue</span>}
       </div>
     </div>
@@ -89,13 +107,15 @@ export default function Workspace({ session, onSignOut }: { session: Session; on
       {error ? <ErrorPanel message={error} onRetry={() => { setError(''); setAttempt(value => value + 1); }} /> :
         sites === null ? <div className="loading-state" role="status"><Spinner /> Loading venues…</div> :
         !site ? <EmptyState title="No venues available" description="Your account has no venues to display." /> :
-        <SiteView key={site.siteId} session={session} site={site} route={route} onSignOut={onSignOut} />}
+        <SiteView key={site.siteId} session={session} site={site} route={route} navigate={navigate} onSignOut={onSignOut} />}
     </div>
   </AppShell>;
 }
 
-function SiteView({ session, site, route, onSignOut }: {
-  session: Session; site: Site; route: Route; onSignOut: (message?: string) => void;
+function SiteView({ session, site, route, navigate, onSignOut }: {
+  session: Session; site: Site; route: WorkspaceRoute;
+  navigate: (route: WorkspaceRoute, replace?: boolean) => void;
+  onSignOut: (message?: string) => void;
 }) {
   const [{ status, connection }, setFeed] = useState<{ status: LiveStatus; connection: symbol }>(
     () => ({ status: 'connecting', connection: Symbol() }),
@@ -103,20 +123,30 @@ function SiteView({ session, site, route, onSignOut }: {
   const [alerts, setAlerts] = useState<Extract<LiveUpdate, { type: 'alert' }>[]>([]);
   const [liveUpdate, setLiveUpdate] = useState<OccupancyReading | null>(null);
   const [zoneReadings, setZoneReadings] = useState<ReadonlyMap<string, OccupancyReading>>(new Map());
-  const [filter, setFilter] = useState({ range: 'today' as RangePreset, page: 1, pageSize: 10 });
   const [attempt, setAttempt] = useState(0);
+  const [alertReceipt, setAlertReceipt] = useState(0);
+  const dashboardSnapshot = useRef({ latestAlert: 0, coveredAlert: 0, startedAt: 0 });
   type Result = { key: string; attempt: number; dashboard?: DashboardData; entries?: EntriesData; error?: string };
   const [result, setResult] = useState<Result | null>(null);
-  const { range, page, pageSize } = filter;
-  const overview = route === 'overview';
+  const { range, page, pageSize } = route;
+  const overview = route.view === 'overview';
   const key = JSON.stringify([overview, range, overview ? 0 : page, overview ? 0 : pageSize]);
   const loaded = result?.key === key ? result : null;
   const pending = loaded?.attempt !== attempt;
   const { timezone } = site;
+  const lastPage = loaded?.entries && !pending ? Math.max(1, Math.ceil(loaded.entries.total / pageSize)) : null;
+
+  useEffect(() => {
+    if (lastPage !== null && page > lastPage && location.hash === workspaceHash(route)) {
+      navigate({ ...route, page: lastPage }, true);
+    }
+  }, [lastPage, navigate, page, route]);
 
   useEffect(() => {
     let connection = Symbol();
-    return api.subscribe(session, site, update => {
+    let subscribed = false;
+    const recentAlerts = new Set<string>();
+    const unsubscribe = api.subscribe(session, site, update => {
       if (update.type === 'occupancy') {
         const reading = { occupancy: update.occupancy, timestamp: update.timestamp, connection };
         setLiveUpdate(value => !value || reading.timestamp >= value.timestamp ? reading : value);
@@ -128,19 +158,32 @@ function SiteView({ session, site, route, onSignOut }: {
         });
         return;
       }
-      setAlerts(value => {
-        if (update.id && value.some(alert => alert.id === update.id)) return value;
-        return [update, ...value].sort((a, b) => b.timestamp - a.timestamp).slice(0, 5);
-      });
+      const alertKey = update.id ? `id:${update.id}` : JSON.stringify([update.action, update.zone, update.timestamp]);
+      if (recentAlerts.has(alertKey)) return;
+      recentAlerts.add(alertKey);
+      if (recentAlerts.size > recentAlertLimit) {
+        const oldest = recentAlerts.values().next().value;
+        if (oldest !== undefined) recentAlerts.delete(oldest);
+      }
+      setAlerts(value => [update, ...value].sort((a, b) => b.timestamp - a.timestamp).slice(0, 5));
+      // Demo seeds its recent activity during subscription, before the initial snapshot.
+      if (subscribed) setAlertReceipt(++dashboardSnapshot.current.latestAlert);
     }, status => {
       if (status === 'disconnected') connection = Symbol();
       setFeed({ status, connection });
     });
+    subscribed = true;
+    return unsubscribe;
   }, [session, site]);
 
   useEffect(() => {
     const controller = new AbortController();
     const dates = getTimeRange(range, timezone);
+    if (overview) {
+      const snapshot = dashboardSnapshot.current;
+      snapshot.coveredAlert = snapshot.latestAlert;
+      snapshot.startedAt = performance.now();
+    }
     const save = (value: Omit<Result, 'key' | 'attempt'>) => {
       if (!controller.signal.aborted) setResult({ key, attempt, ...value });
     };
@@ -165,6 +208,14 @@ function SiteView({ session, site, route, onSignOut }: {
     return () => controller.abort();
   }, [session, site, overview, range, timezone, page, pageSize, key, attempt, onSignOut]);
 
+  useEffect(() => {
+    const { coveredAlert, startedAt } = dashboardSnapshot.current;
+    if (!overview || pending || alertReceipt <= coveredAlert) return;
+    const delay = Math.max(0, dashboardRefreshInterval - (performance.now() - startedAt));
+    const timer = window.setTimeout(() => setAttempt(value => value + 1), delay);
+    return () => window.clearTimeout(timer);
+  }, [overview, key, pending, alertReceipt]);
+
   const refresh = () => setAttempt(value => value + 1);
   return <>
     <header className="page-head">
@@ -180,7 +231,7 @@ function SiteView({ session, site, route, onSignOut }: {
         <Selector label={overview ? 'Chart date range' : 'Visit date range'} isLabelHidden variant="secondary"
           value={range} options={rangeOptions} onChange={value => {
             const option = rangeOptions.find(item => item.value === value);
-            if (option) setFilter(old => ({ ...old, range: option.value, page: 1 }));
+            if (option) navigate({ ...route, range: option.value, page: 1 });
           }} />
         <Button label="Refresh" isIconOnly variant="secondary" icon={<RefreshCw size={16} />}
           onClick={refresh} isLoading={pending} />
@@ -189,12 +240,14 @@ function SiteView({ session, site, route, onSignOut }: {
     {loaded?.error && <ErrorPanel message={loaded.error} onRetry={refresh} />}
     <Suspense fallback={<div className="loading-state" role="status"><Spinner /> Loading view…</div>}>
       {overview ? <Dashboard data={loaded?.dashboard ?? null} alerts={alerts} status={status} connection={connection} zones={site.zones}
+        openVisitsHref={workspaceHash({ ...route, view: 'entries', page: 1, openOnly: true })}
         range={range} zone={timezone} isLoading={!loaded} liveUpdate={liveUpdate} zoneReadings={zoneReadings} /> :
-        (!loaded?.error || loaded.entries) && <Entries key={route} entries={loaded?.entries ?? null}
-          loading={!loaded} zone={timezone} initialOpenOnly={route === 'openVisits'}
+        (!loaded?.error || loaded.entries) && <Entries entries={loaded?.entries ?? null}
+          loading={!loaded} zone={timezone} openOnly={route.openOnly}
+          onOpenOnly={openOnly => navigate({ ...route, openOnly })}
           page={page} pageSize={pageSize}
-          onPage={next => setFilter(old => ({ ...old, page: next }))}
-          onSize={next => setFilter(old => ({ ...old, pageSize: next, page: 1 }))} />}
+          onPage={page => navigate({ ...route, page })}
+          onSize={pageSize => navigate({ ...route, pageSize, page: 1 })} />}
     </Suspense>
   </>;
 }

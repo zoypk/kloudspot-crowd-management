@@ -30,8 +30,10 @@ Serve the contents of `dist/` on any static HTTPS host. The app uses relative as
 
 - **Overview** shows live site and zone occupancy, today's entry count, and today's average dwell time. Footfall and dwell compare today with the same elapsed interval yesterday in the site's timezone. Live occupancy compares the latest live value with yesterday's available hourly average for that interval. The Today chart shows both hourly series when they overlap.
 - **Audience breakdown** averages the hourly demographic buckets returned by the API. Its percentages describe the people present in those readings.
-- **Date range** changes the charts on Overview and the query interval on Crowd entries. **Refresh** keeps the current snapshot visible while fetching new data. A failed analytics request leaves the other metrics available.
-- **Crowd entries** requests one page at a time. The open-visits filter applies to the displayed page and finds records without a recorded exit. Select a visitor to see precise local timestamps, recorded dwell time, and the zone when available.
+- **Date range** changes the charts on Overview and the query interval on Crowd entries. Expand the data table beneath either time series to inspect the values in venue time.
+- **Refresh** keeps the current snapshot visible while fetching new data. New movement alerts can refresh the Overview at most once every 30 seconds. The API supplies footfall and average dwell time, and a failed analytics request leaves the other metrics available.
+- **Crowd entries** requests one page at a time. The open-visits filter applies to the displayed page and finds records without a recorded exit. Select a visitor to see precise local timestamps, recorded dwell time, and the zone when available. **Download page CSV** exports the visible rows with UTC timestamps.
+- **Share a view** by copying the address bar. The URL restores the venue, date range, and supported visits filters and pagination after sign-in.
 - **Venue** switches between sites available to the signed-in account, including the timezone used in query ranges and on screen.
 - **Live alerts** show recent site-specific zone entries and exits. Live occupancy appears after the first site-specific socket event. Reading timestamps use the venue's timezone. After a disconnect, each retained count stays marked as last known until a new reading arrives for that site or zone.
 

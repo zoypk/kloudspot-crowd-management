@@ -1,5 +1,5 @@
 // Adapted from the Astryx Analytics, Portfolio, and Service Monitoring Dashboard templates (MIT).
-import { useId } from 'react';
+import { useId, useState } from 'react';
 import { Badge } from '@astryxdesign/core/Badge';
 import { Button } from '@astryxdesign/core/Button';
 import { Card } from '@astryxdesign/core/Card';
@@ -32,6 +32,7 @@ export interface DashboardProps {
   connection: symbol;
   range: RangePreset;
   zone: string;
+  openVisitsHref: string;
   isLoading?: boolean;
 }
 
@@ -129,6 +130,48 @@ function ChartEmpty({ loading, description }: { loading?: boolean; description: 
   );
 }
 
+function HistoryTable<Key extends string>({ label, caption, zone, points, columns }: {
+  label: string;
+  caption: string;
+  zone: string;
+  points: ({ timestamp: number } & Partial<Record<Key, number>>)[];
+  columns: readonly { key: Key; label: string }[];
+}) {
+  const [open, setOpen] = useState(false);
+  const dateFormat = open ? new Intl.DateTimeFormat('en-US', {
+    timeZone: zone, month: 'short', day: 'numeric', year: 'numeric',
+    hour: 'numeric', minute: '2-digit', timeZoneName: 'shortOffset',
+  }) : null;
+
+  return (
+    <details className="dashboard-history" onToggle={event => setOpen(event.currentTarget.open)}>
+      <summary>{label} data table</summary>
+      {dateFormat && <div className="dashboard-history-scroll" role="region" aria-label={`${label} readings`} tabIndex={0}>
+        <table>
+          <caption>{caption} · {zone.replaceAll('_', ' ')} local time</caption>
+          <thead>
+            <tr>
+              <th scope="col">Date and time</th>
+              {columns.map(({ key, label }) => <th key={key} scope="col">{label}</th>)}
+            </tr>
+          </thead>
+          <tbody>
+            {points.map(point => (
+              <tr key={point.timestamp}>
+                <th scope="row">{dateFormat.format(point.timestamp)}</th>
+                {columns.map(({ key }) => {
+                  const value = point[key];
+                  return <td key={key}>{value === undefined ? 'Unavailable' : countFormat.format(value)}</td>;
+                })}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>}
+    </details>
+  );
+}
+
 const chartMargin = { left: 0, right: 14, top: 9, bottom: 0 };
 const chartTick = { fill: 'var(--muted, #53647a)', fontSize: 12 };
 const tooltipStyle = {
@@ -199,13 +242,13 @@ function AlertsFeed({ alerts, status, zone }: Pick<DashboardProps, 'alerts' | 's
   );
 }
 
-function ZoneOccupancy({ zones, zoneReadings, status, connection, zone }: Pick<DashboardProps, 'zones' | 'zoneReadings' | 'status' | 'connection' | 'zone'>) {
+function ZoneOccupancy({ zones, zoneReadings, status, connection, zone, openVisitsHref }: Pick<DashboardProps, 'zones' | 'zoneReadings' | 'status' | 'connection' | 'zone' | 'openVisitsHref'>) {
   if (!zones.length) return null;
   return (
     <Card padding={3} className="dashboard-zones">
       <div className="dashboard-zone-heading">
         <Heading level={2} className="dashboard-panel-title">Occupancy by zone</Heading>
-        <Button href="#/entries?open=1" label="Review open visits" variant="ghost" size="sm"
+        <Button href={openVisitsHref} label="Review open visits" variant="ghost" size="sm"
           endContent={<ArrowRight size={15} aria-hidden />} />
       </div>
       <dl className="dashboard-zone-list">
@@ -224,7 +267,7 @@ function ZoneOccupancy({ zones, zoneReadings, status, connection, zone }: Pick<D
   );
 }
 
-export function Dashboard({ data, alerts, liveUpdate, status, connection, range, zone, isLoading, zones, zoneReadings }: DashboardProps) {
+export function Dashboard({ data, alerts, liveUpdate, status, connection, range, zone, isLoading, zones, zoneReadings, openVisitsHref }: DashboardProps) {
   const gradientId = useId();
   const occupancy = data?.occupancy ?? [];
   const previousDay = range === 'today' && data?.previousOccupancy.length
@@ -279,7 +322,8 @@ export function Dashboard({ data, alerts, liveUpdate, status, connection, range,
         />
       </Grid>
 
-      <ZoneOccupancy zones={zones} zoneReadings={zoneReadings} status={status} connection={connection} zone={zone} />
+      <ZoneOccupancy zones={zones} zoneReadings={zoneReadings} status={status} connection={connection} zone={zone}
+        openVisitsHref={openVisitsHref} />
       <div className="dashboard-panel-grid">
         <Card padding={5}>
           <VStack gap={4}>
@@ -322,6 +366,10 @@ export function Dashboard({ data, alerts, liveUpdate, status, connection, range,
               ) : <ChartEmpty loading={isLoading} description={unavailable.includes('occupancy')
                 ? 'Historical occupancy is temporarily unavailable.' : 'No occupancy readings for this period.'} />}
             </div>
+            {occupancy.length > 0 && <HistoryTable label="Occupancy" points={occupancySeries} zone={zone}
+              caption={hasPriorDay ? 'Hourly averages (people), with yesterday aligned by local hour' : 'Hourly occupancy averages (people)'}
+              columns={hasPriorDay ? [{ key: 'occupancy', label: 'Today' }, { key: 'yesterday', label: 'Yesterday' }]
+                : [{ key: 'occupancy', label: 'Occupancy' }]} />}
           </VStack>
         </Card>
 
@@ -359,6 +407,8 @@ export function Dashboard({ data, alerts, liveUpdate, status, connection, range,
                 </ResponsiveContainer>
               ) : <ChartEmpty loading={isLoading} description={noDemographics} />}
             </div>
+            {demographics.length > 0 && <HistoryTable label="Demographics" points={demographics} zone={zone}
+              caption="Hourly averages by recorded gender (people)" columns={visibleGroups} />}
           </VStack>
         </Card>
 

@@ -8,15 +8,16 @@ import { EmptyState } from '@astryxdesign/core/EmptyState';
 import { Avatar } from '@astryxdesign/core/Avatar';
 import { Selector } from '@astryxdesign/core/Selector';
 import { Spinner } from '@astryxdesign/core/Spinner';
-import { ChevronLeft, ChevronRight, UsersRound } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Download, UsersRound } from 'lucide-react';
 import { useState } from 'react';
 import type { EntriesData, VisitorRecord } from './api';
+import { downloadEntriesCsv } from './entriesCsv';
 import { formatDateTime } from './time';
 import './entries.css';
 
 const pageSizes = [10, 25, 50].map(size => ({ value: String(size), label: String(size) }));
 
-export function Entries({ entries, loading, zone, page, pageSize, onPage, onSize, initialOpenOnly = false }: {
+export function Entries({ entries, loading, zone, page, pageSize, onPage, onSize, openOnly, onOpenOnly }: {
   entries: EntriesData | null;
   loading: boolean;
   zone: string;
@@ -24,9 +25,9 @@ export function Entries({ entries, loading, zone, page, pageSize, onPage, onSize
   pageSize: number;
   onPage: (page: number) => void;
   onSize: (size: number) => void;
-  initialOpenOnly?: boolean;
+  openOnly: boolean;
+  onOpenOnly: (open: boolean) => void;
 }) {
-  const [openOnly, setOpenOnly] = useState(initialOpenOnly);
   const [visit, setVisit] = useState<VisitorRecord | null>(null);
   const total = entries?.total ?? 0;
   const pages = Math.max(1, Math.ceil(total / pageSize));
@@ -56,7 +57,9 @@ export function Entries({ entries, loading, zone, page, pageSize, onPage, onSize
     <div className="entries-top">
       <div><h2>Visitor activity</h2><p>Visit-level records in {zone.replaceAll('_', ' ')} local time.</p></div>
       <CheckboxInput label="Open visits on this page" description="Show only visits with no recorded exit."
-        value={openOnly} onChange={setOpenOnly} />
+        value={openOnly} onChange={onOpenOnly} />
+      <Button size="sm" variant="secondary" label="Download page CSV" icon={<Download size={16} aria-hidden="true" />}
+        isDisabled={loading || visibleRows.length === 0} onClick={() => downloadEntriesCsv(visibleRows, page, openOnly)} />
     </div>
     {loading ? <div className="loading-state" role="status"><Spinner /> Loading visits…</div> :
       visibleRows.length ? <div className="entries-scroll" role="region" aria-label="Visitor records" tabIndex={0}>
