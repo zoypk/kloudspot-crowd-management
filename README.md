@@ -26,6 +26,8 @@ npm run preview
 
 Serve the contents of `dist/` on any static HTTPS host. The app uses relative asset paths and hash navigation, so it can run from a subdirectory without a server rewrite. It uses the staging API by default. To target a different environment, set `VITE_API_URL` to the API origin before building and configure that backend to allow the frontend origin over REST and Socket.IO. Browser settings under `VITE_*` are public.
 
+Run `npm run analyze` to generate a local `bundle-report.html` with module sizes and estimated gzip and Brotli costs.
+
 ## How to use it
 
 - **Overview** shows live site and zone occupancy, today's entry count, and today's average dwell time. Footfall and dwell compare today with the same elapsed interval yesterday in the site's timezone. Live occupancy compares the latest live value with yesterday's available hourly average for that interval. The Today chart shows both hourly series when they overlap.
@@ -36,10 +38,13 @@ Serve the contents of `dist/` on any static HTTPS host. The app uses relative as
 - **Share a view** by copying the address bar. The URL restores the venue, date range, and supported visits filters and pagination after sign-in.
 - **Appearance** follows the device by default. Choose Light or Dark from sign-in or the workspace to save a preference in this browser.
 - **Venue** switches between sites available to the signed-in account, including the timezone used in query ranges and on screen.
-- **Live alerts** show recent site-specific zone entries and exits. Live occupancy appears after the first site-specific socket event. Reading timestamps use the venue's timezone. After a disconnect, each retained count stays marked as last known until a new reading arrives for that site or zone.
+- **Live alerts** show severity and an unread count for the selected venue. You can mark individual alerts read or unread, mark all as read, or clear the list. The workspace keeps the latest 50 alerts per visited venue for the current session. It deduplicates recent events across reconnects and announces new high-severity alerts through an accessible status message.
+- **Live occupancy** appears after the first site-specific socket event. Reading timestamps use the venue's timezone. After a disconnect, each retained count stays marked as last known until a new reading arrives for that site or zone.
 
 ## Integration
 
 The frontend uses the staging login, site list, and analytics endpoints. Socket.IO authenticates with the session token in the handshake and consumes `live_occupancy` and `alert` events. The client validates and filters events by the selected site. REST and Socket.IO share the configured API origin. [Staging Swagger](https://hiring-dev.internal.kloudspot.com/api-docs/)
 
 The UI adapts Astryx's Split Login, Sidebar Shell, Dashboard, and Table Page templates. Recharts renders the analytic charts. [Astryx templates](https://astryx.atmeta.com/templates)
+
+Sign-in loads separately from the workspace and its live and analytics clients. The Overview loads the chart library separately so metrics and chart data tables can appear while the plots load.

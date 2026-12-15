@@ -1,0 +1,19 @@
+.alert-history-controls,
+.alert-history-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+}
+
+.alert-history-controls { justify-content: space-between; }
+
+.alert-history-list li { align-items: start; }
+
+.alert-history-row-actions {
+  display: grid;
+  justify-items: end;
+  gap: 2px;
+}
+
+.alert-history-expand { align-self: start; }

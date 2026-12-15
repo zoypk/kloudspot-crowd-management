@@ -1,7 +1,14 @@
 import { defineConfig } from 'vite';
 
-export default defineConfig({
+export default defineConfig(async ({ mode }) => ({
   base: './',
+  plugins: mode === 'analyze'
+    ? [(await import('rollup-plugin-visualizer')).visualizer({
+        filename: 'bundle-report.html',
+        gzipSize: true,
+        brotliSize: true,
+      })]
+    : [],
   build: {
     rollupOptions: {
       onwarn(warning, warn) {
@@ -14,4 +21,4 @@ export default defineConfig({
       },
     },
   },
-});
+}));

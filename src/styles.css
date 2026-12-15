@@ -35,6 +35,16 @@ button { font-family: inherit; }
 .login .login-card { max-width: 1030px; border-radius: 22px; overflow: hidden; border: 1px solid var(--line); box-shadow: 0 25px 70px #14213a16; background: var(--surface); }
 .login-form { padding: clamp(28px, 4.3vw, 58px); display: grid; align-content: center; gap: 40px; }
 .login-brand, .workspace-controls { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.login-appearance {
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--surface);
+  color: var(--ink);
+  min-height: 32px;
+  padding: 3px 8px;
+  font: inherit;
+}
+.login-appearance:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 .login-form h1 { font-size: clamp(27px, 4vw, 39px); letter-spacing: -.055em; font-weight: 750; line-height: 1.14; margin-bottom: 12px; }
 .login-form p { color: var(--muted); }
 .login-demo { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; border-top: 1px solid var(--line); padding-top: 20px; color: var(--muted); font-size: 12px; }

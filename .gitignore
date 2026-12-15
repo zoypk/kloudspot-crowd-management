@@ -1,4 +1,5 @@
 node_modules/
 dist/
+bundle-report.html
 .env*
 !.env.example

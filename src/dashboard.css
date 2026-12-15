@@ -247,3 +247,10 @@
 @container (max-width: 750px) {
   .dashboard-panel-grid { grid-template-columns: minmax(0, 1fr); }
 }
+.dashboard-chart-placeholder {
+  min-height: 100%;
+  display: grid;
+  place-items: center;
+  color: var(--muted);
+  font-size: 13px;
+}

@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
+    "analyze": "vite build --mode analyze",
     "preview": "vite preview"
   },
   "dependencies": {
@@ -23,6 +24,7 @@
     "@types/luxon": "^3.7.1",
     "@types/react": "^19.2.0",
     "@types/react-dom": "^19.2.0",
+    "rollup-plugin-visualizer": "7.3.0",
     "typescript": "^5.9.3",
     "vite": "^7.3.0"
   }

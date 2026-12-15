@@ -8,19 +8,25 @@ import { StatusDot } from '@astryxdesign/core/StatusDot';
 import { Spinner } from '@astryxdesign/core/Spinner';
 import { EmptyState } from '@astryxdesign/core/EmptyState';
 import { Avatar } from '@astryxdesign/core/Avatar';
+import { VisuallyHidden } from '@astryxdesign/core/VisuallyHidden';
 import { Building2, LayoutDashboard, ListOrdered, LogOut, RefreshCw } from 'lucide-react';
-import { api, ApiError, type EntriesData, type LiveStatus, type LiveUpdate, type Session, type Site } from './api';
+import { api, ApiError, type EntriesData, type LiveStatus, type Session, type Site } from './api';
+import { alertSeverity, useAlertHistory, type AlertItem } from './alertHistory';
 import { getTimeRange } from './time';
 import { defaultWorkspaceRoute, parseWorkspaceHash, rangeOptions, workspaceHash, type WorkspaceRoute } from './workspaceRoute';
 import { Brand } from './Login';
-import { ThemeSelector } from './theme';
+import { ThemeSelector } from './ThemeSelector';
 import { useDashboardPanels } from './useDashboardPanels';
 import type { OccupancyReading } from './Dashboard';
 
-const Dashboard = lazy(() => import('./Dashboard').then(module => ({ default: module.Dashboard })));
+const Dashboard = lazy(() => {
+  const view = import('./Dashboard');
+  // Start downloading the plots alongside the view.
+  void import('./DashboardCharts').catch(() => undefined);
+  return view.then(module => ({ default: module.Dashboard }));
+});
 const Entries = lazy(() => import('./Entries').then(module => ({ default: module.Entries })));
 const dashboardRefreshInterval = 30_000;
-const recentAlertLimit = 256;
 
 export default function Workspace({ session, onSignOut }: { session: Session; onSignOut: (message?: string) => void }) {
   const [hash, setHash] = useState(() => location.hash);
@@ -64,6 +70,7 @@ export default function Workspace({ session, onSignOut }: { session: Session; on
 
   const requestedRoute = parseWorkspaceHash(hash) ?? defaultWorkspaceRoute;
   const site = sites?.find(value => value.siteId === requestedRoute.siteId) ?? sites?.[0];
+  const alertHistory = useAlertHistory(site?.siteId);
   const route = site && requestedRoute.siteId !== site.siteId
     ? { ...requestedRoute, siteId: site.siteId, page: requestedRoute.siteId ? 1 : requestedRoute.page }
     : requestedRoute;
@@ -109,20 +116,23 @@ export default function Workspace({ session, onSignOut }: { session: Session; on
       {error ? <ErrorPanel message={error} onRetry={() => { setError(''); setAttempt(value => value + 1); }} /> :
         sites === null ? <div className="loading-state" role="status"><Spinner /> Loading venues…</div> :
         !site ? <EmptyState title="No venues available" description="Your account has no venues to display." /> :
-        <SiteView key={site.siteId} session={session} site={site} route={route} navigate={navigate} onSignOut={onSignOut} />}
+        <SiteView key={site.siteId} session={session} site={site} route={route} navigate={navigate}
+          onSignOut={onSignOut} alertHistory={alertHistory} />}
     </div>
   </AppShell>;
 }
 
-function SiteView({ session, site, route, navigate, onSignOut }: {
+function SiteView({ session, site, route, navigate, onSignOut, alertHistory }: {
   session: Session; site: Site; route: WorkspaceRoute;
   navigate: (route: WorkspaceRoute, replace?: boolean) => void;
   onSignOut: (message?: string) => void;
+  alertHistory: ReturnType<typeof useAlertHistory>;
 }) {
   const [{ status, connection }, setFeed] = useState<{ status: LiveStatus; connection: symbol }>(
     () => ({ status: 'connecting', connection: Symbol() }),
   );
-  const [alerts, setAlerts] = useState<Extract<LiveUpdate, { type: 'alert' }>[]>([]);
+  const { alerts, updateAlerts, receiveAlert, claimDemoSeed } = alertHistory;
+  const [urgentAlert, setUrgentAlert] = useState<AlertItem>();
   const [liveUpdate, setLiveUpdate] = useState<OccupancyReading | null>(null);
   const [zoneReadings, setZoneReadings] = useState<ReadonlyMap<string, OccupancyReading>>(new Map());
   const [attempt, setAttempt] = useState(0);
@@ -153,7 +163,7 @@ function SiteView({ session, site, route, navigate, onSignOut }: {
   useEffect(() => {
     let connection = Symbol();
     let subscribed = false;
-    const recentAlerts = new Set<string>();
+    const acceptSeed = session.mode !== 'demo' || claimDemoSeed(site.siteId);
     const unsubscribe = api.subscribe(session, site, update => {
       if (update.type === 'occupancy') {
         const reading = { occupancy: update.occupancy, timestamp: update.timestamp, connection };
@@ -166,23 +176,20 @@ function SiteView({ session, site, route, navigate, onSignOut }: {
         });
         return;
       }
-      const alertKey = update.id ? `id:${update.id}` : JSON.stringify([update.action, update.zone, update.timestamp]);
-      if (recentAlerts.has(alertKey)) return;
-      recentAlerts.add(alertKey);
-      if (recentAlerts.size > recentAlertLimit) {
-        const oldest = recentAlerts.values().next().value;
-        if (oldest !== undefined) recentAlerts.delete(oldest);
-      }
-      setAlerts(value => [update, ...value].sort((a, b) => b.timestamp - a.timestamp).slice(0, 5));
       // Demo seeds its recent activity during subscription, before the initial snapshot.
-      if (subscribed) setAlertReceipt(++dashboardSnapshot.current.latestAlert);
+      if (!subscribed && !acceptSeed) return;
+      const item = receiveAlert(site.siteId, update);
+      if (item && subscribed) {
+        setAlertReceipt(++dashboardSnapshot.current.latestAlert);
+        if (alertSeverity(item.severity).urgent) setUrgentAlert(item);
+      }
     }, status => {
       if (status === 'disconnected') connection = Symbol();
       setFeed({ status, connection });
     });
     subscribed = true;
     return unsubscribe;
-  }, [session, site]);
+  }, [session, site, receiveAlert, claimDemoSeed]);
 
   useEffect(() => {
     if (overview) return;
@@ -220,6 +227,11 @@ function SiteView({ session, site, route, navigate, onSignOut }: {
 
   const refresh = overview ? dashboard.refresh : () => setAttempt(value => value + 1);
   return <>
+    <VisuallyHidden role="status" aria-label="Urgent movement alerts" aria-atomic="true">
+      {urgentAlert && <span key={urgentAlert.key}>
+        {alertSeverity(urgentAlert.severity).label} severity alert: {urgentAlert.action} · {urgentAlert.zone || 'Unknown zone'}
+      </span>}
+    </VisuallyHidden>
     <header className="page-head">
       <div>
         <h1>{overview ? 'Overview' : 'Crowd entries'}</h1>
@@ -241,7 +253,8 @@ function SiteView({ session, site, route, navigate, onSignOut }: {
     </header>
     {!overview && loaded?.error && <ErrorPanel message={loaded.error} onRetry={refresh} />}
     <Suspense fallback={<div className="loading-state" role="status"><Spinner /> Loading view…</div>}>
-      {overview ? <Dashboard panels={dashboard.panels} onRetry={dashboard.retry} alerts={alerts} status={status} connection={connection} zones={site.zones}
+      {overview ? <Dashboard panels={dashboard.panels} onRetry={dashboard.retry} alerts={alerts} updateAlerts={updateAlerts}
+        status={status} connection={connection} zones={site.zones}
         openVisitsHref={workspaceHash({ ...route, view: 'entries', page: 1, openOnly: true })}
         range={range} zone={timezone} liveUpdate={liveUpdate} zoneReadings={zoneReadings} /> :
         (!loaded?.error || loaded.entries) && <Entries entries={loaded?.entries ?? null}

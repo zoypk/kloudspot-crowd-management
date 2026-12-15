@@ -1,25 +1,26 @@
 // Adapted from the Astryx Analytics, Portfolio, and Service Monitoring Dashboard templates (MIT).
-import { useId, useState, type ReactNode } from 'react';
+import { lazy, Suspense, useState, type ReactNode } from 'react';
 import { Badge } from '@astryxdesign/core/Badge';
 import { Button } from '@astryxdesign/core/Button';
 import { Card } from '@astryxdesign/core/Card';
 import { Grid } from '@astryxdesign/core/Grid';
 import { HStack, VStack } from '@astryxdesign/core/Layout';
-import { StatusDot, type StatusDotVariant } from '@astryxdesign/core/StatusDot';
 import { Heading, Text } from '@astryxdesign/core/Text';
 import {
-  Activity, ArrowDownRight, ArrowRight, ArrowUpRight, Bell, Clock3, Footprints, LogIn, LogOut, Users,
+  Activity, ArrowDownRight, ArrowRight, ArrowUpRight, Clock3, Footprints, Users,
   type LucideIcon,
 } from 'lucide-react';
-import {
-  Area, AreaChart, CartesianGrid, Line, LineChart, Pie, PieChart, ResponsiveContainer,
-  Tooltip, XAxis, YAxis,
-} from 'recharts';
-import { percentChange, type DashboardPanel, type DashboardPanelData, type LiveStatus, type LiveUpdate, type Zone } from './api';
+import { AlertsFeed, type AlertsProps } from './AlertsFeed';
+import { percentChange, type DashboardPanel, type DashboardPanelData, type LiveStatus, type Zone } from './api';
 import { formatDateTime, formatTime, nextLocalDay, type RangePreset } from './time';
 import './dashboard.css';
 
-type AlertUpdate = Extract<LiveUpdate, { type: 'alert' }>;
+const chartModule = import('./DashboardCharts');
+const OccupancyChart = lazy(() => chartModule.then(module => ({ default: module.OccupancyChart })));
+const DemographicsChart = lazy(() => chartModule.then(module => ({ default: module.DemographicsChart })));
+const AudienceChart = lazy(() => chartModule.then(module => ({ default: module.AudienceChart })));
+const chartLoading = <div className="dashboard-chart-placeholder" role="status">Loading chart…</div>;
+
 export type OccupancyReading = { occupancy: number; timestamp: number; connection: symbol };
 export type PanelState<Data = unknown> = {
   data: Data | undefined;
@@ -28,10 +29,9 @@ export type PanelState<Data = unknown> = {
 };
 export type DashboardPanels = { [Panel in DashboardPanel]: PanelState<DashboardPanelData[Panel]> };
 
-export interface DashboardProps {
+export interface DashboardProps extends AlertsProps {
   panels: DashboardPanels;
   onRetry: (panel: DashboardPanel) => void;
-  alerts: AlertUpdate[];
   liveUpdate: OccupancyReading | null;
   zones: Zone[];
   zoneReadings: ReadonlyMap<string, OccupancyReading>;
@@ -45,18 +45,12 @@ export interface DashboardProps {
 const ranges: Record<RangePreset, string> = {
   today: 'Today', yesterday: 'Yesterday', last7: 'Last 7 days', last30: 'Last 30 days',
 };
-const feedStatus: Record<LiveStatus, { label: string; variant: StatusDotVariant }> = {
-  connected: { label: 'Live', variant: 'success' },
-  connecting: { label: 'Connecting…', variant: 'warning' },
-  disconnected: { label: 'Offline', variant: 'neutral' },
-};
 const genders = [
   { key: 'male', label: 'Male', fill: 'var(--chart-blue)' },
   { key: 'female', label: 'Female', fill: 'var(--chart-teal)' },
   { key: 'unknown', label: 'Unknown', fill: 'var(--chart-unknown)' },
 ] as const;
 const seriesBlue = 'var(--chart-blue)';
-const seriesPrior = 'var(--chart-prior)';
 const countFormat = new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 });
 const percentFormat = new Intl.NumberFormat(undefined, {
   maximumFractionDigits: 1, style: 'percent', signDisplay: 'exceptZero',
@@ -212,78 +206,6 @@ function HistoryTable<Key extends string>({ label, caption, zone, points, column
   );
 }
 
-const chartMargin = { left: 0, right: 14, top: 9, bottom: 0 };
-const chartTick = { fill: 'var(--muted)', fontSize: 12 };
-const tooltipColor = { color: 'var(--ink)' };
-const tooltipTheme = {
-  contentStyle: { ...tooltipColor, background: 'var(--surface)', border: '1px solid var(--line)', borderRadius: 10, fontSize: 13 },
-  labelStyle: tooltipColor,
-  itemStyle: tooltipColor,
-};
-
-function distinctTicks(points: { timestamp: number }[], format: (timestamp: number) => string): number[] {
-  const labels = new Set<string>();
-  const ticks: number[] = [];
-  for (const { timestamp } of points) {
-    const label = format(timestamp);
-    if (!labels.has(label)) {
-      labels.add(label);
-      ticks.push(timestamp);
-    }
-  }
-  return ticks;
-}
-
-function severityVariant(severity: string) {
-  const value = severity.toLowerCase();
-  if (['critical', 'high', 'error'].includes(value)) return 'red';
-  if (['warning', 'medium'].includes(value)) return 'yellow';
-  return 'neutral';
-}
-
-function AlertsFeed({ alerts, status, zone }: Pick<DashboardProps, 'alerts' | 'status' | 'zone'>) {
-  const connection = feedStatus[status];
-
-  return (
-    <Card padding={5}>
-      <VStack gap={4}>
-        <div className="dashboard-panel-heading">
-          <PanelTitle title="Live alerts" subtitle="Latest zone entries and exits" />
-          <span className="dashboard-connection" role="status">
-            <StatusDot label="Alert stream status" variant={connection.variant} />
-            {connection.label}
-          </span>
-        </div>
-        {alerts.length ? (
-          <ul className="dashboard-alerts" aria-label="Recent movement alerts">
-            {alerts.slice(0, 5).map((alert, index) => {
-              const EntryIcon = alert.action === 'entry' ? LogIn : LogOut;
-              return (
-                <li key={alert.id ?? `${alert.timestamp}/${alert.action}/${alert.zone}/${index}`}>
-                  <span className={`dashboard-alert-icon dashboard-alert-icon--${alert.action}`}><EntryIcon size={16} aria-hidden /></span>
-                  <div className="dashboard-alert-detail">
-                    <strong>{alert.action === 'entry' ? 'Entry' : 'Exit'} · {alert.zone}</strong>
-                    <small>{alert.site} · {formatTime(alert.timestamp, zone)}</small>
-                  </div>
-                  {alert.severity && <Badge variant={severityVariant(alert.severity)} label={alert.severity} />}
-                </li>
-              );
-            })}
-          </ul>
-        ) : (
-          <div className="dashboard-alert-empty">
-            <span className="dashboard-empty-icon"><Bell size={19} aria-hidden /></span>
-            <strong>No recent alerts</strong>
-            <Text type="supporting" color="secondary">
-              {status === 'disconnected' ? 'The live alert stream is offline.' : 'New activity will appear here.'}
-            </Text>
-          </div>
-        )}
-      </VStack>
-    </Card>
-  );
-}
-
 function ZoneOccupancy({ zones, zoneReadings, status, connection, zone, openVisitsHref }: Pick<DashboardProps, 'zones' | 'zoneReadings' | 'status' | 'connection' | 'zone' | 'openVisitsHref'>) {
   if (!zones.length) return null;
   return (
@@ -314,8 +236,7 @@ function comparePanels(current: PanelState<number | null>, prior: PanelState<num
     ? percentChange(current.data ?? null, prior.data ?? null) : null;
 }
 
-export function Dashboard({ panels, onRetry, alerts, liveUpdate, status, connection, range, zone, zones, zoneReadings, openVisitsHref }: DashboardProps) {
-  const gradientId = useId();
+export function Dashboard({ panels, onRetry, alerts, updateAlerts, liveUpdate, status, connection, range, zone, zones, zoneReadings, openVisitsHref }: DashboardProps) {
   const { occupancy: occupancyPanel, priorOccupancy, demographics: demographicPanel, footfall, priorFootfall, dwell, priorDwell } = panels;
   const occupancy = occupancyPanel.data?.points ?? [];
   const previousDay = range === 'today' && occupancyPanel.status === 'ready' && priorOccupancy.status === 'ready'
@@ -400,32 +321,9 @@ export function Dashboard({ panels, onRetry, alerts, liveUpdate, status, connect
               onRetry={() => onRetry('priorOccupancy')} comparison />}
             <div className="dashboard-chart dashboard-chart--main">
               {occupancy.length ? (
-                <ResponsiveContainer width="100%" height="100%">
-                  <AreaChart data={occupancySeries} margin={chartMargin} title="Occupancy over time">
-                    <defs>
-                      <linearGradient id={gradientId} x1="0" x2="0" y1="0" y2="1">
-                        <stop offset="4%" stopColor={seriesBlue} stopOpacity={0.19} />
-                        <stop offset="100%" stopColor={seriesBlue} stopOpacity={0.01} />
-                      </linearGradient>
-                    </defs>
-                    <CartesianGrid vertical={false} stroke="var(--chart-grid)" strokeDasharray="4 4" />
-                    <XAxis
-                      dataKey="timestamp" type="number" domain={['dataMin', 'dataMax']}
-                      ticks={distinctTicks(occupancy, axisTime)} tickFormatter={axisTime} tick={chartTick}
-                      tickLine={false} axisLine={false} minTickGap={22}
-                    />
-                    <YAxis width={36} tick={chartTick} tickLine={false} axisLine={false} allowDecimals={false} />
-                    <Tooltip labelFormatter={value => formatDateTime(Number(value), zone)}
-                      cursor={{ stroke: 'var(--chart-grid)' }} {...tooltipTheme} />
-                    <Area
-                      dataKey="occupancy" name={hasPriorDay ? 'Today' : 'Occupancy'} stroke={seriesBlue} fill={`url(#${gradientId})`}
-                      type="monotone" strokeWidth={2.5} dot={occupancy.length === 1} isAnimationActive={false}
-                    />
-                    {hasPriorDay && <Area dataKey="yesterday" name="Yesterday" type="monotone"
-                      stroke={seriesPrior} strokeWidth={1.6} strokeDasharray="6 4" fill="none"
-                      dot={occupancy.length === 1} isAnimationActive={false} />}
-                  </AreaChart>
-                </ResponsiveContainer>
+                <Suspense fallback={chartLoading}>
+                  <OccupancyChart occupancySeries={occupancySeries} axisTime={axisTime} zone={zone} hasPriorDay={hasPriorDay} />
+                </Suspense>
               ) : <ChartEmpty state={occupancyPanel} label="historical occupancy"
                 description="No occupancy readings for this period." onRetry={() => onRetry('occupancy')} />}
             </div>
@@ -436,7 +334,7 @@ export function Dashboard({ panels, onRetry, alerts, liveUpdate, status, connect
           </VStack>
         </Card>
 
-        <AlertsFeed alerts={alerts} status={status} zone={zone} />
+        <AlertsFeed alerts={alerts} updateAlerts={updateAlerts} status={status} zone={zone} />
 
         <Card padding={5} className="dashboard-demographics">
           <VStack gap={4}>
@@ -450,26 +348,9 @@ export function Dashboard({ panels, onRetry, alerts, liveUpdate, status, connect
               onRetry={() => onRetry('demographics')} />}
             <div className="dashboard-chart dashboard-chart--trends">
               {demographics.length ? (
-                <ResponsiveContainer width="100%" height="100%">
-                  <LineChart data={demographics} margin={chartMargin} title="Demographic trends over time">
-                    <CartesianGrid vertical={false} stroke="var(--chart-grid)" strokeDasharray="4 4" />
-                    <XAxis
-                      dataKey="timestamp" type="number" domain={['dataMin', 'dataMax']}
-                      ticks={distinctTicks(demographics, axisTime)} tickFormatter={axisTime} tick={chartTick}
-                      tickLine={false} axisLine={false} minTickGap={22}
-                    />
-                    <YAxis width={36} tick={chartTick} tickLine={false} axisLine={false} allowDecimals={false} />
-                    <Tooltip labelFormatter={value => formatDateTime(Number(value), zone)}
-                      formatter={value => countFormat.format(Number(value))} cursor={{ stroke: 'var(--chart-grid)' }} {...tooltipTheme} />
-                    {visibleGroups.map(group => (
-                      <Line
-                        key={group.key} dataKey={group.key} name={group.label} stroke={group.fill} type="monotone"
-                        strokeWidth={2.5} strokeDasharray={group.key === 'female' ? '6 4' : group.key === 'unknown' ? '2 3' : undefined}
-                        dot={demographics.length === 1} isAnimationActive={false}
-                      />
-                    ))}
-                  </LineChart>
-                </ResponsiveContainer>
+                <Suspense fallback={chartLoading}>
+                  <DemographicsChart demographics={demographics} axisTime={axisTime} zone={zone} visibleGroups={visibleGroups} />
+                </Suspense>
               ) : <ChartEmpty state={demographicPanel} label="demographic trends"
                 description={noDemographics} onRetry={() => onRetry('demographics')} />}
             </div>
@@ -485,17 +366,9 @@ export function Dashboard({ panels, onRetry, alerts, liveUpdate, status, connect
               <>
                 <PanelStatus state={demographicPanel} label="audience breakdown" onRetry={() => onRetry('demographics')} />
                 <div className="dashboard-donut">
-                  <ResponsiveContainer width="100%" height="100%">
-                    <PieChart title="Audience breakdown by recorded gender">
-                      <Pie
-                        data={visitorCount > 0 ? visibleGroups.filter(group => group.count > 0) : [{ label: 'No visitors', count: 1, fill: 'var(--chart-empty)' }]}
-                        dataKey="count" nameKey="label" innerRadius="70%" outerRadius="93%" startAngle={90} endAngle={-270}
-                        paddingAngle={visibleGroups.filter(group => group.count > 0).length > 1 ? 3 : 0}
-                        stroke="none" cornerRadius={4} isAnimationActive={false}
-                      />
-                      {visitorCount > 0 && <Tooltip formatter={value => countFormat.format(Number(value))} {...tooltipTheme} />}
-                    </PieChart>
-                  </ResponsiveContainer>
+                  <Suspense fallback={chartLoading}>
+                    <AudienceChart visibleGroups={visibleGroups} visitorCount={visitorCount} />
+                  </Suspense>
                   <div className="dashboard-donut-center" aria-hidden>
                     <strong>{countFormat.format(visitorCount)}</strong>
                     <span>Average present</span>

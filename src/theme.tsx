@@ -1,15 +1,13 @@
 import { createContext, use, useState, type ReactNode } from 'react';
-import { Selector } from '@astryxdesign/core/Selector';
 import { Theme, type ThemeMode } from '@astryxdesign/core/theme';
 import { neutralTheme } from '@astryxdesign/theme-neutral/built';
-import { Monitor, Moon, Sun } from 'lucide-react';
 
 const preferenceKey = 'crowd-management:theme';
-const options = [
-  { value: 'system', label: 'System', icon: <Monitor size={15} aria-hidden="true" /> },
-  { value: 'light', label: 'Light', icon: <Sun size={15} aria-hidden="true" /> },
-  { value: 'dark', label: 'Dark', icon: <Moon size={15} aria-hidden="true" /> },
-] satisfies { value: ThemeMode; label: string; icon: ReactNode }[];
+export const themeChoices = [
+  { value: 'system', label: 'System' },
+  { value: 'light', label: 'Light' },
+  { value: 'dark', label: 'Dark' },
+] satisfies { value: ThemeMode; label: string }[];
 
 const Appearance = createContext<{
   mode: ThemeMode;
@@ -41,13 +39,18 @@ export function AppearanceProvider({ children }: { children: ReactNode }) {
   </Appearance>;
 }
 
-export function ThemeSelector() {
-  const appearance = use(Appearance);
-  if (!appearance) return null;
+export function useAppearance() {
+  return use(Appearance);
+}
 
-  return <Selector label="Appearance" isLabelHidden variant="ghost" size="sm"
-    value={appearance.mode} options={options} onChange={value => {
-      const option = options.find(item => item.value === value);
+export function LoginThemeSelector() {
+  const appearance = useAppearance();
+  if (!appearance) return null;
+  return <select className="login-appearance" aria-label="Appearance"
+    value={appearance.mode} onChange={event => {
+      const option = themeChoices.find(item => item.value === event.currentTarget.value);
       if (option) appearance.changeMode(option.value);
-    }} />;
+    }}>
+    {themeChoices.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
+  </select>;
 }

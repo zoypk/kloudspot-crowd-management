@@ -6,8 +6,8 @@ import { Grid } from '@astryxdesign/core/Grid';
 import { TextInput } from '@astryxdesign/core/TextInput';
 import { VStack } from '@astryxdesign/core/VStack';
 import { Activity, ArrowRight, Eye, EyeOff } from 'lucide-react';
-import { api, ApiError, demoSession, type Session } from './api';
-import { ThemeSelector } from './theme';
+import { login, ApiError, demoSession, type Session } from './apiClient';
+import { LoginThemeSelector } from './theme';
 
 export function Brand() {
   return <div className="brand">
@@ -33,7 +33,7 @@ export function Login({ onLogin, notice }: { onLogin: (session: Session) => void
     setBusy(true);
     setError('');
     try {
-      onLogin(await api.login(email.trim(), password, controller.signal));
+      onLogin(await login(email.trim(), password, controller.signal));
     } catch (failure) {
       if (!controller.signal.aborted) setError(failure instanceof ApiError && failure.status === 401
         ? 'The login ID or password is incorrect.'
@@ -50,7 +50,7 @@ export function Login({ onLogin, notice }: { onLogin: (session: Session) => void
         <div className="login-form">
           <div className="login-brand">
             <Brand />
-            <ThemeSelector />
+            <LoginThemeSelector />
           </div>
           <form onSubmit={submit}>
             <VStack gap={5}>
