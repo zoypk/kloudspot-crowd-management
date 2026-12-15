@@ -20,14 +20,16 @@ import { formatDateTime, formatTime, nextLocalDay, type RangePreset } from './ti
 import './dashboard.css';
 
 type AlertUpdate = Extract<LiveUpdate, { type: 'alert' }>;
+export type OccupancyReading = { occupancy: number; timestamp: number; connection: symbol };
 
 export interface DashboardProps {
   data: DashboardData | null;
   alerts: AlertUpdate[];
-  liveUpdate?: Extract<LiveUpdate, { type: 'occupancy' }> | null;
+  liveUpdate: OccupancyReading | null;
   zones: Zone[];
-  zoneReadings: ReadonlyMap<string, { occupancy: number; timestamp: number }>;
+  zoneReadings: ReadonlyMap<string, OccupancyReading>;
   status: LiveStatus;
+  connection: symbol;
   range: RangePreset;
   zone: string;
   isLoading?: boolean;
@@ -197,7 +199,7 @@ function AlertsFeed({ alerts, status, zone }: Pick<DashboardProps, 'alerts' | 's
   );
 }
 
-function ZoneOccupancy({ zones, zoneReadings, status, zone }: Pick<DashboardProps, 'zones' | 'zoneReadings' | 'status' | 'zone'>) {
+function ZoneOccupancy({ zones, zoneReadings, status, connection, zone }: Pick<DashboardProps, 'zones' | 'zoneReadings' | 'status' | 'connection' | 'zone'>) {
   if (!zones.length) return null;
   return (
     <Card padding={3} className="dashboard-zones">
@@ -213,7 +215,7 @@ function ZoneOccupancy({ zones, zoneReadings, status, zone }: Pick<DashboardProp
             <dt>{name}</dt>
             {reading
               ? <dd><strong>{countFormat.format(reading.occupancy)}</strong> <span>people</span>
-                <small>{status === 'connected' ? 'Updated' : 'Last known'} {formatTime(reading.timestamp, zone)}</small></dd>
+                <small>{status === 'connected' && reading.connection === connection ? 'Updated' : 'Last known'} {formatTime(reading.timestamp, zone)}</small></dd>
               : <dd className="dashboard-zone-pending">Waiting for a reading</dd>}
           </div>;
         })}
@@ -222,7 +224,7 @@ function ZoneOccupancy({ zones, zoneReadings, status, zone }: Pick<DashboardProp
   );
 }
 
-export function Dashboard({ data, alerts, liveUpdate, status, range, zone, isLoading, zones, zoneReadings }: DashboardProps) {
+export function Dashboard({ data, alerts, liveUpdate, status, connection, range, zone, isLoading, zones, zoneReadings }: DashboardProps) {
   const gradientId = useId();
   const occupancy = data?.occupancy ?? [];
   const previousDay = range === 'today' && data?.previousOccupancy.length
@@ -235,7 +237,8 @@ export function Dashboard({ data, alerts, liveUpdate, status, range, zone, isLoa
   const demographics = data?.demographics ?? [];
   const liveOccupancy = liveUpdate?.occupancy ?? data?.liveOccupancy ?? null;
   const baseline = data?.comparison.occupancyBaseline;
-  const occupancyComparison = status === 'connected' ? percentChange(liveOccupancy, baseline ?? null) : null;
+  const liveReading = status === 'connected' && liveUpdate?.connection === connection;
+  const occupancyComparison = liveReading ? percentChange(liveOccupancy, baseline ?? null) : null;
   const currentReading = liveUpdate && new Intl.DateTimeFormat(undefined, {
     hour: 'numeric', minute: '2-digit', second: '2-digit', timeZone: zone,
   }).format(liveUpdate.timestamp);
@@ -258,8 +261,8 @@ export function Dashboard({ data, alerts, liveUpdate, status, range, zone, isLoa
         <MetricCard
           label="Live occupancy" icon={Users} tone="blue" value={liveOccupancy} unit="people"
           comparison={occupancyComparison} comparisonLabel="vs. yesterday’s hourly average"
-          fallback={liveOccupancy === null ? 'Awaiting a live reading' : status === 'connected' ? 'People currently inside' : 'Latest received count'}
-          updated={currentReading ? `${status === 'connected' ? 'Updated' : 'Last known at'} ${currentReading} venue time` : undefined}
+          fallback={liveOccupancy === null ? 'Awaiting a live reading' : liveReading ? 'People currently inside' : 'Latest received count'}
+          updated={currentReading ? `${liveReading ? 'Updated' : 'Last known at'} ${currentReading} venue time` : undefined}
         />
         <MetricCard
           label="Today's footfall" icon={Footprints} tone="teal" value={data?.footfall ?? null} unit="entries"
@@ -276,7 +279,7 @@ export function Dashboard({ data, alerts, liveUpdate, status, range, zone, isLoa
         />
       </Grid>
 
-      <ZoneOccupancy zones={zones} zoneReadings={zoneReadings} status={status} zone={zone} />
+      <ZoneOccupancy zones={zones} zoneReadings={zoneReadings} status={status} connection={connection} zone={zone} />
       <div className="dashboard-panel-grid">
         <Card padding={5}>
           <VStack gap={4}>

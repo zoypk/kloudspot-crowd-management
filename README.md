@@ -33,7 +33,7 @@ Serve the contents of `dist/` on any static HTTPS host. The app uses relative as
 - **Date range** changes the charts on Overview and the query interval on Crowd entries. **Refresh** keeps the current snapshot visible while fetching new data. A failed analytics request leaves the other metrics available.
 - **Crowd entries** requests one page at a time. The open-visits filter applies to the displayed page and finds records without a recorded exit. Select a visitor to see precise local timestamps, recorded dwell time, and the zone when available.
 - **Venue** switches between sites available to the signed-in account, including the timezone used in query ranges and on screen.
-- **Live alerts** show recent site-specific zone entries and exits. Live occupancy appears after the first site-specific socket event. Reading timestamps use the venue's timezone, and a disconnected feed labels retained values as last known.
+- **Live alerts** show recent site-specific zone entries and exits. Live occupancy appears after the first site-specific socket event. Reading timestamps use the venue's timezone. After a disconnect, each retained count stays marked as last known until a new reading arrives for that site or zone.
 
 ## Integration
 
