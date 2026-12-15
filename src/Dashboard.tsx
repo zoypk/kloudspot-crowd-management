@@ -1,21 +1,22 @@
 // Adapted from the Astryx Analytics, Portfolio, and Service Monitoring Dashboard templates (MIT).
 import { useId } from 'react';
 import { Badge } from '@astryxdesign/core/Badge';
+import { Button } from '@astryxdesign/core/Button';
 import { Card } from '@astryxdesign/core/Card';
 import { Grid } from '@astryxdesign/core/Grid';
 import { HStack, VStack } from '@astryxdesign/core/Layout';
 import { StatusDot, type StatusDotVariant } from '@astryxdesign/core/StatusDot';
 import { Heading, Text } from '@astryxdesign/core/Text';
 import {
-  Activity, ArrowDownRight, ArrowUpRight, Bell, Clock3, Footprints, LogIn, LogOut, Users,
+  Activity, ArrowDownRight, ArrowRight, ArrowUpRight, Bell, Clock3, Footprints, LogIn, LogOut, Users,
   type LucideIcon,
 } from 'lucide-react';
 import {
   Area, AreaChart, CartesianGrid, Line, LineChart, Pie, PieChart, ResponsiveContainer,
   Tooltip, XAxis, YAxis,
 } from 'recharts';
-import type { DashboardData, LiveStatus, LiveUpdate } from './api';
-import { formatDateTime, formatTime, type RangePreset } from './time';
+import { percentChange, type DashboardData, type LiveStatus, type LiveUpdate, type Zone } from './api';
+import { formatDateTime, formatTime, nextLocalDay, type RangePreset } from './time';
 import './dashboard.css';
 
 type AlertUpdate = Extract<LiveUpdate, { type: 'alert' }>;
@@ -24,6 +25,8 @@ export interface DashboardProps {
   data: DashboardData | null;
   alerts: AlertUpdate[];
   liveUpdate?: Extract<LiveUpdate, { type: 'occupancy' }> | null;
+  zones: Zone[];
+  zoneReadings: ReadonlyMap<string, { occupancy: number; timestamp: number }>;
   status: LiveStatus;
   range: RangePreset;
   zone: string;
@@ -44,13 +47,14 @@ const genders = [
   { key: 'unknown', label: 'Unknown', fill: '#919caf' },
 ] as const;
 const seriesBlue = 'var(--blue, #315de8)';
+const seriesPrior = '#64748b';
 const countFormat = new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 });
 const percentFormat = new Intl.NumberFormat(undefined, {
   maximumFractionDigits: 1, style: 'percent', signDisplay: 'exceptZero',
 });
 
 function MetricCard({
-  label, icon: Icon, tone, value, unit, comparison, fallback, isLoading,
+  label, icon: Icon, tone, value, unit, comparison, comparisonLabel, fallback, isLoading, updated,
 }: {
   label: string;
   icon: LucideIcon;
@@ -58,14 +62,16 @@ function MetricCard({
   value: number | null;
   unit: string;
   comparison: number | null | undefined;
+  comparisonLabel?: string;
   fallback: string;
   isLoading?: boolean;
+  updated?: string;
 }) {
   const Direction = (comparison ?? 0) < 0 ? ArrowDownRight : ArrowUpRight;
 
   return (
-    <Card padding={5}>
-      <VStack gap={3}>
+    <Card padding={5} className={updated ? 'dashboard-metric-live' : undefined}>
+      <VStack gap={2}>
         <HStack gap={3} vAlign="center">
           <span className={`dashboard-metric-icon dashboard-metric-icon--${tone}`}><Icon size={19} aria-hidden /></span>
           <Heading level={2} className="dashboard-metric-title">{label}</Heading>
@@ -82,12 +88,13 @@ function MetricCard({
                 label={percentFormat.format(comparison / 100)}
                 icon={comparison !== 0 && <Direction size={13} aria-hidden />}
               />
-              <Text type="supporting" color="secondary">vs. yesterday</Text>
+              <Text type="supporting" color="secondary">{comparisonLabel ?? 'vs. same time yesterday'}</Text>
             </>
           ) : (
             <Text type="supporting" color="secondary">{isLoading && value === null ? 'Loading…' : fallback}</Text>
           )}
         </HStack>
+        {updated && <Text type="supporting" color="secondary">{updated}</Text>}
       </VStack>
     </Card>
   );
@@ -154,7 +161,7 @@ function AlertsFeed({ alerts, status, zone }: Pick<DashboardProps, 'alerts' | 's
     <Card padding={5}>
       <VStack gap={4}>
         <div className="dashboard-panel-heading">
-          <PanelTitle title="Live alerts" subtitle="Zone entry and exit activity" />
+          <PanelTitle title="Live alerts" subtitle="Latest zone entries and exits" />
           <span className="dashboard-connection" role="status">
             <StatusDot label="Alert stream status" variant={connection.variant} />
             {connection.label}
@@ -190,17 +197,54 @@ function AlertsFeed({ alerts, status, zone }: Pick<DashboardProps, 'alerts' | 's
   );
 }
 
-export function Dashboard({ data, alerts, liveUpdate, status, range, zone, isLoading }: DashboardProps) {
+function ZoneOccupancy({ zones, zoneReadings, status, zone }: Pick<DashboardProps, 'zones' | 'zoneReadings' | 'status' | 'zone'>) {
+  if (!zones.length) return null;
+  return (
+    <Card padding={3} className="dashboard-zones">
+      <div className="dashboard-zone-heading">
+        <Heading level={2} className="dashboard-panel-title">Occupancy by zone</Heading>
+        <Button href="#/entries?open=1" label="Review open visits" variant="ghost" size="sm"
+          endContent={<ArrowRight size={15} aria-hidden />} />
+      </div>
+      <dl className="dashboard-zone-list">
+        {zones.map(({ id, name }) => {
+          const reading = zoneReadings.get(id);
+          return <div className="dashboard-zone" key={id}>
+            <dt>{name}</dt>
+            {reading
+              ? <dd><strong>{countFormat.format(reading.occupancy)}</strong> <span>people</span>
+                <small>{status === 'connected' ? 'Updated' : 'Last known'} {formatTime(reading.timestamp, zone)}</small></dd>
+              : <dd className="dashboard-zone-pending">Waiting for a reading</dd>}
+          </div>;
+        })}
+      </dl>
+    </Card>
+  );
+}
+
+export function Dashboard({ data, alerts, liveUpdate, status, range, zone, isLoading, zones, zoneReadings }: DashboardProps) {
   const gradientId = useId();
   const occupancy = data?.occupancy ?? [];
+  const previousDay = range === 'today' && data?.previousOccupancy.length
+    ? new Map(data.previousOccupancy.map(point => [nextLocalDay(point.timestamp, zone), point.occupancy]))
+    : null;
+  const occupancySeries = previousDay
+    ? occupancy.map(point => ({ ...point, yesterday: previousDay.get(point.timestamp) }))
+    : occupancy;
+  const hasPriorDay = occupancy.some(point => previousDay?.has(point.timestamp));
   const demographics = data?.demographics ?? [];
   const liveOccupancy = liveUpdate?.occupancy ?? data?.liveOccupancy ?? null;
   const baseline = data?.comparison.occupancyBaseline;
-  const occupancyComparison = liveOccupancy != null && baseline != null && baseline > 0
-    ? ((liveOccupancy - baseline) / baseline) * 100
-    : data?.comparison.occupancy;
+  const occupancyComparison = status === 'connected' ? percentChange(liveOccupancy, baseline ?? null) : null;
+  const currentReading = liveUpdate && new Intl.DateTimeFormat(undefined, {
+    hour: 'numeric', minute: '2-digit', second: '2-digit', timeZone: zone,
+  }).format(liveUpdate.timestamp);
+  const unavailable = data?.unavailable ?? [];
+  const noDemographics = unavailable.includes('demographics') ? 'Demographics are temporarily unavailable.' : 'No demographics for this period.';
   const groups = genders.map(gender => ({
-    ...gender, count: demographics.reduce((sum, point) => sum + point[gender.key], 0),
+    ...gender, count: demographics.length
+      ? demographics.reduce((sum, point) => sum + point[gender.key], 0) / demographics.length
+      : 0,
   }));
   const visibleGroups = groups.filter(group => group.key !== 'unknown' || group.count > 0);
   const visitorCount = groups.reduce((sum, group) => sum + group.count, 0);
@@ -213,30 +257,42 @@ export function Dashboard({ data, alerts, liveUpdate, status, range, zone, isLoa
       <Grid columns={{ minWidth: 205, max: 3, repeat: 'fit' }} gap={4}>
         <MetricCard
           label="Live occupancy" icon={Users} tone="blue" value={liveOccupancy} unit="people"
-          comparison={occupancyComparison}
-          fallback={liveOccupancy === null ? 'Awaiting a live reading' : 'People currently inside'}
+          comparison={occupancyComparison} comparisonLabel="vs. yesterday’s hourly average"
+          fallback={liveOccupancy === null ? 'Awaiting a live reading' : status === 'connected' ? 'People currently inside' : 'Latest received count'}
+          updated={currentReading ? `${status === 'connected' ? 'Updated' : 'Last known at'} ${currentReading} venue time` : undefined}
         />
         <MetricCard
           label="Today's footfall" icon={Footprints} tone="teal" value={data?.footfall ?? null} unit="entries"
-          comparison={data?.comparison.footfall} fallback="Entries recorded today" isLoading={isLoading}
+          comparison={data?.comparison.footfall}
+          fallback={unavailable.includes('footfall') ? 'Footfall is temporarily unavailable.' : 'Entries recorded today'}
+          isLoading={isLoading}
         />
         <MetricCard
-          label="Average dwell time" icon={Clock3} tone="violet" value={data?.averageDwellMinutes ?? null} unit="min"
-          comparison={data?.comparison.dwell} fallback="Time spent per visit today" isLoading={isLoading}
+          label="Today’s average dwell time" icon={Clock3} tone="violet" value={data?.averageDwellMinutes ?? null} unit="min"
+          comparison={data?.comparison.dwell}
+          fallback={unavailable.includes('dwell') ? 'Dwell time is temporarily unavailable.'
+            : data?.averageDwellMinutes == null ? 'No dwell times recorded today' : 'Based on recorded dwell times'}
+          isLoading={isLoading}
         />
       </Grid>
 
+      <ZoneOccupancy zones={zones} zoneReadings={zoneReadings} status={status} zone={zone} />
       <div className="dashboard-panel-grid">
         <Card padding={5}>
           <VStack gap={4}>
             <div className="dashboard-panel-heading">
               <PanelTitle title="Occupancy over time" subtitle="Hourly average number of people on site" />
-              <Badge label={ranges[range]} variant="neutral" />
+              {hasPriorDay
+                ? <div className="dashboard-chart-legend">
+                  <Swatch fill={seriesBlue} label="Today" />
+                  <span className="dashboard-prior-label"><span aria-hidden="true" />Yesterday</span>
+                </div>
+                : <Badge label={ranges[range]} variant="neutral" />}
             </div>
             <div className="dashboard-chart dashboard-chart--main">
               {occupancy.length ? (
                 <ResponsiveContainer width="100%" height="100%">
-                  <AreaChart data={occupancy} margin={chartMargin} title="Occupancy over time">
+                  <AreaChart data={occupancySeries} margin={chartMargin} title="Occupancy over time">
                     <defs>
                       <linearGradient id={gradientId} x1="0" x2="0" y1="0" y2="1">
                         <stop offset="4%" stopColor={seriesBlue} stopOpacity={0.19} />
@@ -252,56 +308,26 @@ export function Dashboard({ data, alerts, liveUpdate, status, range, zone, isLoa
                     <YAxis width={36} tick={chartTick} tickLine={false} axisLine={false} allowDecimals={false} />
                     <Tooltip labelFormatter={value => formatDateTime(Number(value), zone)} contentStyle={tooltipStyle} />
                     <Area
-                      dataKey="occupancy" name="Occupancy" stroke={seriesBlue} fill={`url(#${gradientId})`}
+                      dataKey="occupancy" name={hasPriorDay ? 'Today' : 'Occupancy'} stroke={seriesBlue} fill={`url(#${gradientId})`}
                       type="monotone" strokeWidth={2.5} dot={occupancy.length === 1} isAnimationActive={false}
                     />
+                    {hasPriorDay && <Area dataKey="yesterday" name="Yesterday" type="monotone"
+                      stroke={seriesPrior} strokeWidth={1.6} strokeDasharray="6 4" fill="none"
+                      dot={occupancy.length === 1} isAnimationActive={false} />}
                   </AreaChart>
                 </ResponsiveContainer>
-              ) : <ChartEmpty loading={isLoading} description="No occupancy readings for this period." />}
+              ) : <ChartEmpty loading={isLoading} description={unavailable.includes('occupancy')
+                ? 'Historical occupancy is temporarily unavailable.' : 'No occupancy readings for this period.'} />}
             </div>
           </VStack>
         </Card>
 
-        <Card padding={5}>
-          <VStack gap={4}>
-            <PanelTitle title="Audience breakdown" subtitle="Recorded demographics in this period" />
-            {demographics.length ? (
-              <>
-                <div className="dashboard-donut">
-                  <ResponsiveContainer width="100%" height="100%">
-                    <PieChart title="Audience breakdown by recorded gender">
-                      <Pie
-                        data={visitorCount > 0 ? visibleGroups.filter(group => group.count > 0) : [{ label: 'No visitors', count: 1, fill: '#e9edf4' }]}
-                        dataKey="count" nameKey="label" innerRadius="70%" outerRadius="93%" startAngle={90} endAngle={-270}
-                        paddingAngle={visibleGroups.filter(group => group.count > 0).length > 1 ? 3 : 0}
-                        stroke="none" cornerRadius={4} isAnimationActive={false}
-                      />
-                      {visitorCount > 0 && <Tooltip contentStyle={tooltipStyle} />}
-                    </PieChart>
-                  </ResponsiveContainer>
-                  <div className="dashboard-donut-center" aria-hidden>
-                    <strong>{countFormat.format(visitorCount)}</strong>
-                    <span>Total recorded</span>
-                  </div>
-                </div>
-                <ul className="dashboard-breakdown" aria-label={`Audience breakdown, ${countFormat.format(visitorCount)} total recorded`}>
-                  {visibleGroups.map(group => (
-                    <li key={group.key}>
-                      <Swatch label={group.label} fill={group.fill} />
-                      <strong>{countFormat.format(group.count)}</strong>
-                      <small>{visitorCount > 0 ? Math.round(group.count / visitorCount * 100) : 0}%</small>
-                    </li>
-                  ))}
-                </ul>
-              </>
-            ) : <ChartEmpty loading={isLoading} description="No demographics for this period." />}
-          </VStack>
-        </Card>
+        <AlertsFeed alerts={alerts} status={status} zone={zone} />
 
-        <Card padding={5}>
+        <Card padding={5} className="dashboard-demographics">
           <VStack gap={4}>
             <div className="dashboard-panel-heading">
-              <PanelTitle title="Demographic trends" subtitle="Recorded counts over time" />
+              <PanelTitle title="Demographic trends" subtitle="Hourly average occupancy by recorded gender" />
               <div className="dashboard-chart-legend">
                 {visibleGroups.map(group => <Swatch key={group.key} label={group.label} fill={group.fill} />)}
               </div>
@@ -317,21 +343,57 @@ export function Dashboard({ data, alerts, liveUpdate, status, range, zone, isLoa
                       tickLine={false} axisLine={false} minTickGap={22}
                     />
                     <YAxis width={36} tick={chartTick} tickLine={false} axisLine={false} allowDecimals={false} />
-                    <Tooltip labelFormatter={value => formatDateTime(Number(value), zone)} contentStyle={tooltipStyle} />
+                      <Tooltip labelFormatter={value => formatDateTime(Number(value), zone)} contentStyle={tooltipStyle}
+                        formatter={value => countFormat.format(Number(value))} />
                     {visibleGroups.map(group => (
                       <Line
                         key={group.key} dataKey={group.key} name={group.label} stroke={group.fill} type="monotone"
-                        strokeWidth={2.5} dot={demographics.length === 1} isAnimationActive={false}
+                        strokeWidth={2.5} strokeDasharray={group.key === 'female' ? '6 4' : group.key === 'unknown' ? '2 3' : undefined}
+                        dot={demographics.length === 1} isAnimationActive={false}
                       />
                     ))}
                   </LineChart>
                 </ResponsiveContainer>
-              ) : <ChartEmpty loading={isLoading} description="No demographic readings for this period." />}
+              ) : <ChartEmpty loading={isLoading} description={noDemographics} />}
             </div>
           </VStack>
         </Card>
 
-        <AlertsFeed alerts={alerts} status={status} zone={zone} />
+        <Card padding={5} className="dashboard-audience">
+          <VStack gap={4}>
+            <PanelTitle title="Audience breakdown" subtitle="Average occupancy by recorded gender" />
+            {demographics.length ? (
+              <>
+                <div className="dashboard-donut">
+                  <ResponsiveContainer width="100%" height="100%">
+                    <PieChart title="Audience breakdown by recorded gender">
+                      <Pie
+                        data={visitorCount > 0 ? visibleGroups.filter(group => group.count > 0) : [{ label: 'No visitors', count: 1, fill: '#e9edf4' }]}
+                        dataKey="count" nameKey="label" innerRadius="70%" outerRadius="93%" startAngle={90} endAngle={-270}
+                        paddingAngle={visibleGroups.filter(group => group.count > 0).length > 1 ? 3 : 0}
+                        stroke="none" cornerRadius={4} isAnimationActive={false}
+                      />
+                      {visitorCount > 0 && <Tooltip contentStyle={tooltipStyle} formatter={value => countFormat.format(Number(value))} />}
+                    </PieChart>
+                  </ResponsiveContainer>
+                  <div className="dashboard-donut-center" aria-hidden>
+                    <strong>{countFormat.format(visitorCount)}</strong>
+                    <span>Average present</span>
+                  </div>
+                </div>
+                <ul className="dashboard-breakdown" aria-label={`Audience breakdown, ${countFormat.format(visitorCount)} people present on average`}>
+                  {visibleGroups.map(group => (
+                    <li key={group.key}>
+                      <Swatch label={group.label} fill={group.fill} />
+                      <strong>{countFormat.format(group.count)}</strong>
+                      <small>{visitorCount > 0 ? Math.round(group.count / visitorCount * 100) : 0}%</small>
+                    </li>
+                  ))}
+                </ul>
+              </>
+            ) : <ChartEmpty loading={isLoading} description={noDemographics} />}
+          </VStack>
+        </Card>
       </div>
     </div>
   );

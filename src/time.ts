@@ -45,3 +45,7 @@ export function formatDateTime(timestamp: number, zone = VENUE_ZONE): string {
 export function formatTime(timestamp: number, zone = VENUE_ZONE): string {
   return DateTime.fromMillis(timestamp, { zone, locale: 'en-US' }).toLocaleString(DateTime.TIME_SIMPLE)
 }
+
+export function nextLocalDay(timestamp: number, zone: string): number {
+  return DateTime.fromMillis(timestamp, { zone }).plus({ days: 1 }).toMillis()
+}

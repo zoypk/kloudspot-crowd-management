@@ -13,12 +13,18 @@ export interface Session {
 
 export const demoSession: Session = { mode: 'demo', token: '', email: 'demo@example.com' }
 
+export interface Zone {
+  id: string
+  name: string
+}
+
 export interface Site {
   siteId: string
   name: string
   timezone: string
   city?: string
   country?: string
+  zones: Zone[]
 }
 
 export interface OccupancyPoint {
@@ -38,7 +44,9 @@ export interface DashboardData {
   footfall: number | null
   averageDwellMinutes: number | null
   occupancy: OccupancyPoint[]
+  previousOccupancy: OccupancyPoint[]
   demographics: DemographicPoint[]
+  unavailable?: ('occupancy' | 'demographics' | 'footfall' | 'dwell')[]
   comparison: {
     occupancy: number | null
     occupancyBaseline: number | null
@@ -54,6 +62,8 @@ export type VisitorRecord = {
   entryTime: number
   exitTime: number | null
   dwellMinutes: number | null
+  zoneName?: string
+  severity?: string
 }
 
 export interface EntriesData {
@@ -64,7 +74,7 @@ export interface EntriesData {
 export type LiveStatus = 'connecting' | 'connected' | 'disconnected'
 
 export type LiveUpdate =
-  | { type: 'occupancy'; occupancy: number; timestamp: number }
+  | { type: 'occupancy'; occupancy: number; timestamp: number; zone?: { id: string; occupancy: number } }
   | { type: 'alert'; id?: string; action: 'entry' | 'exit'; zone: string; site: string; severity: string; timestamp: number }
 
 export class ApiError extends Error {
@@ -102,12 +112,26 @@ function text(value: unknown): string {
   return typeof value === 'string' ? value : ''
 }
 
+function siteZones(value: unknown): Zone[] {
+  const zones = new Map<string, Zone>()
+  if (!Array.isArray(value)) return []
+  for (const item of value) {
+    if (!isRecord(item)) continue
+    const id = text(item.zoneId).trim()
+    const name = text(item.name).trim()
+    if (id && name && !zones.has(id)) zones.set(id, { id, name })
+  }
+  return [...zones.values()]
+}
+
 async function request(path: string, options: {
   session?: Session
   body?: object
   signal?: AbortSignal
 }): Promise<unknown> {
   const { session, body, signal } = options
+  const timeout = AbortSignal.timeout(15_000)
+  const requestSignal = signal ? AbortSignal.any([signal, timeout]) : timeout
   let response: Response
   try {
     response = await fetch(`${apiUrl}/api/${path}`, {
@@ -117,10 +141,11 @@ async function request(path: string, options: {
         ...(session ? { Authorization: `Bearer ${session.token}` } : {}),
       },
       body: body ? JSON.stringify(body) : undefined,
-      signal,
+      signal: requestSignal,
     })
   } catch (error) {
     if (signal?.aborted) throw error
+    if (timeout.aborted) throw new ApiError('The service took too long to respond. Try again.', 0)
     throw new ApiError('The service could not be reached. Check your connection and try again.', 0)
   }
 
@@ -139,6 +164,7 @@ async function request(path: string, options: {
     return await response.json()
   } catch (error) {
     if (signal?.aborted) throw error
+    if (timeout.aborted) throw new ApiError('The service took too long to respond. Try again.', 0)
     return invalidResponse()
   }
 }
@@ -186,7 +212,7 @@ export const api = {
       const name = text(site.name)
       const timezone = text(site.timezone)
       if (!siteId || !name || !IANAZone.isValidZone(timezone)) return invalidResponse()
-      return { siteId, name, timezone, city: text(site.city), country: text(site.country) }
+      return { siteId, name, timezone, city: text(site.city), country: text(site.country), zones: siteZones(site.zones) }
     })
   },
 
@@ -194,27 +220,49 @@ export const api = {
     if (session.mode === 'demo') return demoDashboard(site, range)
     const today = getTimeRange('today', site.timezone)
     const yesterday = getPreviousRange(today, site.timezone)
-    const [occupancy, demographics, footfall, dwell, priorOccupancy, priorFootfall, priorDwell] = await Promise.all([
-      analytics('occupancy', session, site, range, signal),
-      analytics('demographics', session, site, range, signal),
-      analytics('footfall', session, site, today, signal),
-      analytics('dwell', session, site, today, signal),
-      analytics('occupancy', session, site, yesterday, signal),
-      analytics('footfall', session, site, yesterday, signal),
-      analytics('dwell', session, site, yesterday, signal),
+    const results = await Promise.allSettled([
+      analytics('occupancy', session, site, range, signal).then((data) => occupancyPoints(data.buckets)),
+      analytics('demographics', session, site, range, signal).then((data) => demographicPoints(data.buckets)),
+      analytics('footfall', session, site, today, signal).then((data) => metric(data.footfall)),
+      analytics('dwell', session, site, today, signal).then(dwellMinutes),
+      analytics('occupancy', session, site, yesterday, signal).then((data) => occupancyPoints(data.buckets)),
+      analytics('footfall', session, site, yesterday, signal).then((data) => metric(data.footfall)),
+      analytics('dwell', session, site, yesterday, signal).then(dwellMinutes),
     ])
-    const averageDwellMinutes = dwellMinutes(dwell)
+    signal?.throwIfAborted()
+    for (const result of results) {
+      if (result.status === 'rejected' && result.reason instanceof ApiError && result.reason.status === 401) {
+        throw result.reason
+      }
+    }
+
+    const [occupancy, demographics, footfall, dwell, priorOccupancy, priorFootfall, priorDwell] = results
+    const unavailable: NonNullable<DashboardData['unavailable']> = []
+    if (occupancy.status === 'rejected') unavailable.push('occupancy')
+    if (demographics.status === 'rejected') unavailable.push('demographics')
+    if (footfall.status === 'rejected') unavailable.push('footfall')
+    if (dwell.status === 'rejected') unavailable.push('dwell')
+    if (unavailable.length === 4 && occupancy.status === 'rejected') throw occupancy.reason
+
+    const todayFootfall = footfall.status === 'fulfilled' ? footfall.value : null
+    const averageDwellMinutes = dwell.status === 'fulfilled' ? dwell.value : null
+    const previousOccupancy = priorOccupancy.status === 'fulfilled' ? priorOccupancy.value : []
+    const priorHour = previousOccupancy.at(-1)
     return {
       liveOccupancy: null,
-      footfall: metric(footfall.footfall),
+      footfall: todayFootfall,
       averageDwellMinutes,
-      occupancy: occupancyPoints(occupancy.buckets),
-      demographics: demographicPoints(demographics.buckets),
+      occupancy: occupancy.status === 'fulfilled' ? occupancy.value : [],
+      previousOccupancy,
+      demographics: demographics.status === 'fulfilled' ? demographics.value : [],
+      unavailable,
       comparison: {
         occupancy: null,
-        occupancyBaseline: occupancyPoints(priorOccupancy.buckets).at(-1)?.occupancy ?? null,
-        footfall: percentChange(metric(footfall.footfall), metric(priorFootfall.footfall)),
-        dwell: percentChange(averageDwellMinutes, dwellMinutes(priorDwell)),
+        occupancyBaseline: priorHour && priorHour.timestamp <= yesterday.toUtc && yesterday.toUtc - priorHour.timestamp < 3_600_000
+          ? priorHour.occupancy
+          : null,
+        footfall: percentChange(todayFootfall, priorFootfall.status === 'fulfilled' ? priorFootfall.value : null),
+        dwell: percentChange(averageDwellMinutes, priorDwell.status === 'fulfilled' ? priorDwell.value : null),
       },
     }
   },
@@ -236,6 +284,8 @@ export const api = {
           entryTime,
           exitTime: row.exitUtc == null ? null : metric(row.exitUtc),
           dwellMinutes: row.dwellMinutes == null ? null : metric(row.dwellMinutes),
+          zoneName: text(row.zoneName).trim() || undefined,
+          severity: text(row.severity).trim() || undefined,
         }
       }),
     }
@@ -255,7 +305,9 @@ export const api = {
     socket.io.on('reconnect_attempt', () => onStatus?.('connecting'))
     socket.on('live_occupancy', (event: unknown) => {
       if (!isRecord(event) || event.siteId !== site.siteId || !isMetric(event.ts) || !isMetric(event.siteOccupancy)) return
-      onUpdate({ type: 'occupancy', occupancy: event.siteOccupancy, timestamp: event.ts })
+      const zoneId = text(event.zoneId).trim()
+      const zone = zoneId && isMetric(event.zoneOccupancy) ? { id: zoneId, occupancy: event.zoneOccupancy } : undefined
+      onUpdate({ type: 'occupancy', occupancy: event.siteOccupancy, timestamp: event.ts, zone })
     })
     socket.on('alert', (event: unknown) => {
       if (!isRecord(event) || event.siteId !== site.siteId || !isMetric(event.ts)) return

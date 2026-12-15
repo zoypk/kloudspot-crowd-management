@@ -3,8 +3,24 @@ import type { DashboardData, EntriesData, LiveStatus, LiveUpdate, Site, VisitorR
 import { getPreviousRange, getTimeRange, type TimeRange } from './time'
 
 export const demoSites: Site[] = [
-  { siteId: 'harbor-center', name: 'Harbor Convention Center', timezone: 'America/Los_Angeles', city: 'San Francisco', country: 'USA' },
-  { siteId: 'union-station', name: 'Union Station', timezone: 'America/Chicago', city: 'Chicago', country: 'USA' },
+  {
+    siteId: 'harbor-center', name: 'Harbor Convention Center', timezone: 'America/Los_Angeles', city: 'San Francisco', country: 'USA',
+    zones: [
+      { id: 'harbor-entrance', name: 'Main entrance' },
+      { id: 'harbor-hall', name: 'North hall' },
+      { id: 'harbor-exhibition', name: 'Exhibition wing' },
+      { id: 'harbor-concourse', name: 'East concourse' },
+    ],
+  },
+  {
+    siteId: 'union-station', name: 'Union Station', timezone: 'America/Chicago', city: 'Chicago', country: 'USA',
+    zones: [
+      { id: 'union-hall', name: 'Great Hall' },
+      { id: 'union-tickets', name: 'Ticket lobby' },
+      { id: 'union-north', name: 'North concourse' },
+      { id: 'union-south', name: 'South concourse' },
+    ],
+  },
 ]
 
 const minute = 60_000
@@ -12,7 +28,6 @@ const hour = 60 * minute
 const women = ['Amara', 'Nadia', 'Sophia', 'Maya', 'Elena', 'Zara', 'Mei', 'Priya', 'Isabel', 'Camila', 'Iris', 'Sana']
 const men = ['Julian', 'Omar', 'Ethan', 'Noah', 'Lucas', 'Leo', 'Ishan', 'Mateo', 'Darius', 'Karim', 'Jin', 'Eli']
 const familyNames = ['Patel', 'Chen', 'Bennett', 'Park', 'Silva', 'Khan', 'Moreau', 'Hayes', 'Reyes', 'Nguyen', 'Hassan', 'Reed']
-const zones = ['Main entrance', 'North hall', 'Exhibition wing', 'East concourse']
 
 function sample(value: number): number {
   const fraction = Math.sin(value * 12.9898) * 43758.5453
@@ -54,6 +69,8 @@ function* visits(site: Site, range: TimeRange, now: number): Generator<VisitorRe
         entryTime,
         exitTime: inside ? null : expectedExit,
         dwellMinutes: inside ? null : dwellMinutes,
+        zoneName: site.zones[Math.floor(sample(seed + 17) * site.zones.length)]?.name,
+        severity: sample(seed + 19) < 0.14 ? 'medium' : 'low',
       }
     }
   }
@@ -85,11 +102,15 @@ export function demoDashboard(site: Site, range: TimeRange): DashboardData {
   const previous = summary(site, yesterday)
   const occupancy: DashboardData['occupancy'] = []
   const demographics: DashboardData['demographics'] = []
+  const previousOccupancy: DashboardData['previousOccupancy'] = []
   for (let timestamp = range.fromUtc; timestamp <= range.toUtc; timestamp += hour) {
-    const arrivals = activity(timestamp, site)
-    occupancy.push({ timestamp, occupancy: Math.round(arrivals * 1.35) })
-    const male = Math.round(arrivals * (0.4 + sample(timestamp / hour) * 0.14))
-    demographics.push({ timestamp, male, female: arrivals - male, unknown: 0 })
+    const occupants = Math.round(activity(timestamp, site) * 1.35)
+    occupancy.push({ timestamp, occupancy: occupants })
+    const male = Math.round(occupants * (0.4 + sample(timestamp / hour) * 0.14))
+    demographics.push({ timestamp, male, female: occupants - male, unknown: 0 })
+  }
+  for (let timestamp = yesterday.fromUtc; timestamp <= yesterday.toUtc; timestamp += hour) {
+    previousOccupancy.push({ timestamp, occupancy: Math.round(activity(timestamp, site) * 1.35) })
   }
   const liveOccupancy = Math.round(activity(now, site) * 1.35)
   const occupancyBaseline = Math.round(activity(yesterday.toUtc, site) * 1.35)
@@ -97,6 +118,7 @@ export function demoDashboard(site: Site, range: TimeRange): DashboardData {
     liveOccupancy,
     ...current,
     occupancy,
+    previousOccupancy,
     demographics,
     comparison: {
       occupancy: change(liveOccupancy, occupancyBaseline),
@@ -119,14 +141,42 @@ export function demoEntries(site: Site, range: TimeRange, page: number, pageSize
 }
 
 export function subscribeDemo(site: Site, onUpdate: (update: LiveUpdate) => void, onStatus?: (status: LiveStatus) => void) {
+  const now = Date.now()
+  let occupancy = Math.round(activity(now, site) * 1.35)
+  const zones = site.zones.map((zone, index) => ({
+    ...zone,
+    occupancy: Math.floor(occupancy / site.zones.length) + (index < occupancy % site.zones.length ? 1 : 0),
+  }))
+
   onStatus?.('connected')
+  onUpdate({ type: 'occupancy', occupancy, timestamp: now })
+  for (const zone of zones) {
+    onUpdate({ type: 'occupancy', occupancy, timestamp: now, zone: { id: zone.id, occupancy: zone.occupancy } })
+  }
+
+  for (const [index, zone] of zones.slice(0, 3).entries()) {
+    const timestamp = now - (3 - index) * minute
+    onUpdate({
+      type: 'alert', id: `${site.siteId}-${timestamp}`, action: index === 1 ? 'exit' : 'entry',
+      zone: zone.name, site: site.name, severity: index === 1 ? 'medium' : 'low', timestamp,
+    })
+  }
+
+  if (!zones.length) return () => {}
   let tick = 0
   const timer = window.setInterval(() => {
     const timestamp = Date.now()
-    const action = tick % 3 === 2 ? 'exit' : 'entry'
-    const occupancy = Math.round(activity(timestamp, site) * 1.35) + (tick % 7) - 3
-    onUpdate({ type: 'occupancy', occupancy, timestamp })
-    onUpdate({ type: 'alert', id: `${site.siteId}-${timestamp}`, action, timestamp, zone: zones[tick % zones.length], site: site.name, severity: tick % 5 === 4 ? 'medium' : 'low' })
+    const zone = zones[tick % zones.length]
+    const target = Math.round(activity(timestamp, site) * 1.35)
+    const leaving = zone.occupancy > 0 && (occupancy > target + 2 || (occupancy >= target - 2 && sample(timestamp) < 0.5))
+    const change = leaving ? -1 : 1
+    zone.occupancy += change
+    occupancy += change
+    onUpdate({ type: 'occupancy', occupancy, timestamp, zone: { id: zone.id, occupancy: zone.occupancy } })
+    onUpdate({
+      type: 'alert', id: `${site.siteId}-${timestamp}`, action: leaving ? 'exit' : 'entry', timestamp,
+      zone: zone.name, site: site.name, severity: tick % 5 === 4 ? 'medium' : 'low',
+    })
     tick += 1
   }, 7000)
   return () => window.clearInterval(timer)

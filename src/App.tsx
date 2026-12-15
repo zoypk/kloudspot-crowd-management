@@ -9,15 +9,18 @@ import { Spinner } from '@astryxdesign/core/Spinner';
 import { EmptyState } from '@astryxdesign/core/EmptyState';
 import { Avatar } from '@astryxdesign/core/Avatar';
 import { Building2, LayoutDashboard, ListOrdered, LogOut, RefreshCw } from 'lucide-react';
-import { api, ApiError, type DashboardData, type EntriesData, type LiveUpdate, type Session, type Site } from './api';
+import { api, ApiError, type DashboardData, type EntriesData, type LiveStatus, type LiveUpdate, type Session, type Site } from './api';
 import { getTimeRange, type RangePreset } from './time';
 import { Brand, Login } from './Login';
 
 const Dashboard = lazy(() => import('./Dashboard').then(module => ({ default: module.Dashboard })));
 const Entries = lazy(() => import('./Entries').then(module => ({ default: module.Entries })));
 
-type Route = 'overview' | 'entries';
-const currentRoute = (): Route => location.hash === '#/entries' ? 'entries' : 'overview';
+type Route = 'overview' | 'entries' | 'openVisits';
+const currentRoute = (): Route => {
+  if (location.hash === '#/entries?open=1') return 'openVisits';
+  return location.hash === '#/entries' ? 'entries' : 'overview';
+};
 const rangeOptions = [
   { value: 'today', label: 'Today' },
   { value: 'yesterday', label: 'Yesterday' },
@@ -72,7 +75,8 @@ function Workspace({ session, onSignOut }: { session: Session; onSignOut: (messa
   const site = sites?.find(value => value.siteId === selection) ?? sites?.[0];
   const sideNav = <SideNav className="sidebar" header={<Brand />}
     footer={<div className="sidebar-foot">
-      <Avatar className="sidebar-avatar" name={session.mode === 'demo' ? 'Demo workspace' : session.email} size="sm" />
+      <Avatar className="sidebar-avatar" name={session.mode === 'demo' ? 'Demo workspace' : session.email}
+        size="sm" tooltip={false} aria-hidden="true" />
       <div className="sidebar-account">
         <strong>{session.mode === 'demo' ? 'Demo workspace' : session.email}</strong>
         <span>{session.mode === 'demo' ? 'Sample data' : 'Signed in'}</span>
@@ -82,13 +86,13 @@ function Workspace({ session, onSignOut }: { session: Session; onSignOut: (messa
     </div>}>
     <SideNavSection title="Workspace" className="workspace-section">
       <SideNavItem label="Overview" href="#/overview" icon={<LayoutDashboard size={18} />} isSelected={route === 'overview'} />
-      <SideNavItem label="Crowd entries" href="#/entries" icon={<ListOrdered size={18} />} isSelected={route === 'entries'} />
+      <SideNavItem label="Crowd entries" href="#/entries" icon={<ListOrdered size={18} />} isSelected={route !== 'overview'} />
     </SideNavSection>
   </SideNav>;
 
   return <AppShell sideNav={sideNav} className="workspace" variant="section" contentPadding={0}>
     <div className="workspace-bar">
-      <span className="breadcrumb">Workspace <span aria-hidden="true">/</span> <strong>{route === 'overview' ? 'Overview' : 'Crowd entries'}</strong></span>
+      <span className="workspace-label">{session.mode === 'demo' ? 'Demo workspace' : 'Venue workspace'}</span>
       <div className="venue-switch">
         <Building2 size={17} aria-hidden="true" />
         {sites && site ? <Selector label="Venue" isLabelHidden variant="ghost" value={site.siteId}
@@ -108,71 +112,92 @@ function Workspace({ session, onSignOut }: { session: Session; onSignOut: (messa
 function SiteView({ session, site, route, onSignOut }: {
   session: Session; site: Site; route: Route; onSignOut: (message?: string) => void;
 }) {
-  const [status, setStatus] = useState<'connecting' | 'connected' | 'disconnected'>('connecting');
+  const [status, setStatus] = useState<LiveStatus>('connecting');
   const [alerts, setAlerts] = useState<Extract<LiveUpdate, { type: 'alert' }>[]>([]);
   const [liveUpdate, setLiveUpdate] = useState<Extract<LiveUpdate, { type: 'occupancy' }> | null>(null);
+  const [zoneReadings, setZoneReadings] = useState<ReadonlyMap<string, { occupancy: number; timestamp: number }>>(new Map());
   const [filter, setFilter] = useState({ range: 'today' as RangePreset, page: 1, pageSize: 10 });
   const [attempt, setAttempt] = useState(0);
-  type Result = { key: string; dashboard?: DashboardData; entries?: EntriesData; error?: string };
+  type Result = { key: string; attempt: number; dashboard?: DashboardData; entries?: EntriesData; error?: string };
   const [result, setResult] = useState<Result | null>(null);
   const { range, page, pageSize } = filter;
-  const key = JSON.stringify([route, range, page, pageSize, attempt]);
+  const overview = route === 'overview';
+  const key = JSON.stringify([overview, range, overview ? 0 : page, overview ? 0 : pageSize]);
   const loaded = result?.key === key ? result : null;
+  const pending = loaded?.attempt !== attempt;
   const { timezone } = site;
 
   useEffect(() => api.subscribe(session, site, update => {
     if (update.type === 'occupancy') {
       setLiveUpdate(value => !value || update.timestamp >= value.timestamp ? update : value);
+      const reading = update.zone;
+      if (reading) setZoneReadings(previous => {
+        const existing = previous.get(reading.id);
+        if (existing && update.timestamp < existing.timestamp) return previous;
+        return new Map(previous).set(reading.id, { occupancy: reading.occupancy, timestamp: update.timestamp });
+      });
     } else {
-      setAlerts(value => [update, ...value].slice(0, 8));
+      setAlerts(value => {
+        if (update.id && value.some(alert => alert.id === update.id)) return value;
+        return [update, ...value].sort((a, b) => b.timestamp - a.timestamp).slice(0, 5);
+      });
     }
   }, setStatus), [session, site]);
 
   useEffect(() => {
     const controller = new AbortController();
     const dates = getTimeRange(range, timezone);
-    const save = (value: Result) => { if (!controller.signal.aborted) setResult(value); };
-    const task = route === 'overview'
-      ? api.dashboard(session, site, dates, controller.signal).then(dashboard => save({ key, dashboard }))
-      : api.entries(session, site, dates, page, pageSize, controller.signal).then(entries => save({ key, entries }));
+    const save = (value: Omit<Result, 'key' | 'attempt'>) => {
+      if (!controller.signal.aborted) setResult({ key, attempt, ...value });
+    };
+    const task = overview
+      ? api.dashboard(session, site, dates, controller.signal).then(dashboard => save({ dashboard }))
+      : api.entries(session, site, dates, page, pageSize, controller.signal).then(entries => save({ entries }));
     task.catch(failure => {
       if (controller.signal.aborted) return;
       if (failure instanceof ApiError && failure.status === 401) {
         onSignOut('Your session expired. Please sign in again.');
       } else {
-        save({ key, error: route === 'overview' ? 'Venue analytics could not be loaded.' : 'Visit records could not be loaded.' });
+        setResult(previous => {
+          const lastResult = previous?.key === key ? previous : null;
+          const message = overview ? 'Venue analytics could not be loaded.' : 'Visit records could not be loaded.';
+          const error = lastResult?.dashboard || lastResult?.entries
+            ? 'Refresh failed. Showing the previous snapshot.'
+            : message;
+          return { ...lastResult, key, attempt, error };
+        });
       }
     });
     return () => controller.abort();
-  }, [session, site, route, range, timezone, page, pageSize, key, onSignOut]);
+  }, [session, site, overview, range, timezone, page, pageSize, key, attempt, onSignOut]);
 
   const refresh = () => setAttempt(value => value + 1);
-  const overview = route === 'overview';
   return <>
     <header className="page-head">
       <div>
-        <div className="venue-eyebrow">{site.name}</div>
         <h1>{overview ? 'Overview' : 'Crowd entries'}</h1>
-        <p>{overview ? 'Monitor occupancy, footfall, and visitor activity.' : 'Review individual visits, entry times, and time spent on site.'}</p>
+        <p>{overview ? 'Track live crowd conditions and venue trends.' : 'Review visits, movement between zones, and time spent on site.'}</p>
       </div>
       <div className="page-actions">
+        {overview && <span className="feed-state" role="status">
+          <StatusDot label={status} variant={status === 'connected' ? 'success' : 'neutral'} />
+          {session.mode === 'demo' ? 'Demo feed' : status === 'connected' ? 'Live feed' : status === 'connecting' ? 'Connecting' : 'Offline'}
+        </span>}
         <Selector label={overview ? 'Chart date range' : 'Visit date range'} isLabelHidden variant="secondary"
           value={range} options={rangeOptions} onChange={value => {
             const option = rangeOptions.find(item => item.value === value);
             if (option) setFilter(old => ({ ...old, range: option.value, page: 1 }));
           }} />
-        <Button label="Refresh" isIconOnly variant="secondary" icon={<RefreshCw size={16} />} onClick={refresh} />
-        {overview && <span className="feed-state" role="status">
-          <StatusDot label={status} variant={status === 'connected' ? 'success' : 'neutral'} />
-          {session.mode === 'demo' ? 'Demo feed' : status === 'connected' ? 'Live feed' : status === 'connecting' ? 'Connecting' : 'Offline'}
-        </span>}
+        <Button label="Refresh" isIconOnly variant="secondary" icon={<RefreshCw size={16} />}
+          onClick={refresh} isLoading={pending} />
       </div>
     </header>
     {loaded?.error && <ErrorPanel message={loaded.error} onRetry={refresh} />}
     <Suspense fallback={<div className="loading-state" role="status"><Spinner /> Loading view…</div>}>
-      {overview ? <Dashboard data={loaded?.dashboard ?? null} alerts={alerts} status={status}
-        range={range} zone={timezone} isLoading={!loaded} liveUpdate={liveUpdate} /> :
-        !loaded?.error && <Entries entries={loaded?.entries ?? null} loading={!loaded} zone={timezone}
+      {overview ? <Dashboard data={loaded?.dashboard ?? null} alerts={alerts} status={status} zones={site.zones}
+        range={range} zone={timezone} isLoading={!loaded} liveUpdate={liveUpdate} zoneReadings={zoneReadings} /> :
+        (!loaded?.error || loaded.entries) && <Entries key={route} entries={loaded?.entries ?? null}
+          loading={!loaded} zone={timezone} initialOpenOnly={route === 'openVisits'}
           page={page} pageSize={pageSize}
           onPage={next => setFilter(old => ({ ...old, page: next }))}
           onSize={next => setFilter(old => ({ ...old, pageSize: next, page: 1 }))} />}
